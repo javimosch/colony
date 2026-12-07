@@ -1,0 +1,321 @@
+// colony — a lightweight orchestrator whose pods are cell jails.
+// M0: one node. Desired state = spec files in $COLONY_HOME/pods,
+// actual state = pid/meta files in $COLONY_HOME/run, one reconcile loop.
+
+type Pod struct {
+	name string
+	cmd []string
+	replicas int
+	restart string
+	net string
+	mem string
+}
+
+type Inst struct {
+	name string
+	pod string
+	state string
+	pid int
+	restarts int
+}
+
+func upto(n) (r) {
+	r = []int{}
+	k := 0
+	for k < n {
+		r = append(r, k)
+		k = k + 1
+	}
+}
+
+func home() (r) {
+	h := env("COLONY_HOME")
+	if h == "" {
+		h = env("HOME") + "/.colony"
+	}
+	return h
+}
+
+func ensure_dirs() {
+	mkdir(home())
+	mkdir(home() + "/pods")
+	mkdir(home() + "/run")
+	mkdir(home() + "/logs")
+}
+
+func fail(msg) {
+	eprintln("colony: " + msg)
+	exit(1)
+}
+
+func shq(s) (r) {
+	return "'" + replace(s, "'", "'\\''") + "'"
+}
+
+func valid_name(n) (r) {
+	if len(n) == 0 || len(n) > 48 {
+		return false
+	}
+	ok := "abcdefghijklmnopqrstuvwxyz0123456789-"
+	for _, i := range upto(len(n)) {
+		if !contains(ok, substr(n, i, 1)) {
+			return false
+		}
+	}
+	return true
+}
+
+func load_pods() (r) {
+	out := []Pod{}
+	for _, f := range list_dir(home() + "/pods") {
+		if contains(f, ".json") {
+			p := parse(read_file(home()+"/pods/"+f), Pod{})
+			if p.replicas < 1 {
+				p.replicas = 1
+			}
+			if p.restart == "" {
+				p.restart = "always"
+			}
+			if p.net == "" {
+				p.net = "none"
+			}
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func alive(pid) (r) {
+	if pid <= 0 {
+		return false
+	}
+	st := read_file("/proc/" + str(pid) + "/stat")
+	if st == "" {
+		return false
+	}
+	// state is the field after "(comm)"
+	i := index(st, ") ")
+	if i < 0 {
+		return false
+	}
+	s := substr(st, i+2, 1)
+	return s != "Z" && s != "X"
+}
+
+func runf(inst, ext) (r) {
+	return home() + "/run/" + inst + "." + ext
+}
+
+func read_int(path) (r) {
+	return parse_int(trim(read_file(path)))
+}
+
+func start(p, inst) (r) {
+	c := "cell run --quiet --no-audit --hostname " + inst + " --net " + shq(p.net)
+	if p.mem != "" {
+		c = c + " --mem " + shq(p.mem)
+	}
+	c = c + " --"
+	for _, a := range p.cmd {
+		c = c + " " + shq(a)
+	}
+	log := home() + "/logs/" + inst + ".log"
+	c = c + " >>" + shq(log) + " 2>&1 </dev/null & echo $!"
+	code, out, _ := exec(c)
+	if code != 0 {
+		return -1
+	}
+	return parse_int(trim(out))
+}
+
+func stop(inst) {
+	pid := read_int(runf(inst, "pid"))
+	if alive(pid) {
+		system("kill -TERM " + str(pid) + " 2>/dev/null")
+	}
+	remove(runf(inst, "pid"))
+	remove(runf(inst, "restarts"))
+	remove(runf(inst, "last"))
+	remove(runf(inst, "pod"))
+}
+
+func backoff_ms(restarts) (r) {
+	b := 100
+	k := 0
+	for k < restarts && b < 10000 {
+		b = b * 2
+		k = k + 1
+	}
+	if b > 10000 {
+		b = 10000
+	}
+	return b
+}
+
+// one reconcile pass; returns number of actions taken
+func reconcile() (r) {
+	actions := 0
+	pods := load_pods()
+	want := make(map[string]int)
+	for _, p := range pods {
+		for _, i := range upto(p.replicas) {
+			want[p.name+"-"+str(i)] = 1
+		}
+	}
+	// garbage-collect instances no longer desired
+	for _, f := range list_dir(home() + "/run") {
+		if contains(f, ".pod") {
+			inst := replace(f, ".pod", "")
+			if !has(want, inst) {
+				stop(inst)
+				actions = actions + 1
+			}
+		}
+	}
+	now := now_ms()
+	for _, p := range pods {
+		for _, i := range upto(p.replicas) {
+			inst := p.name + "-" + str(i)
+			pid := read_int(runf(inst, "pid"))
+			if alive(pid) {
+				continue
+			}
+			restarts := read_int(runf(inst, "restarts"))
+			started := read_file(runf(inst, "pod")) != ""
+			if started {
+				if p.restart == "never" {
+					continue
+				}
+				if now-read_int(runf(inst, "last")) < backoff_ms(restarts) {
+					continue
+				}
+				restarts = restarts + 1
+			}
+			np := start(p, inst)
+			write_file(runf(inst, "pid"), str(np))
+			write_file(runf(inst, "restarts"), str(restarts))
+			write_file(runf(inst, "last"), str(now))
+			write_file(runf(inst, "pod"), p.name)
+			actions = actions + 1
+		}
+	}
+	return actions
+}
+
+func instances() (r) {
+	out := []Inst{}
+	for _, p := range load_pods() {
+		for _, i := range upto(p.replicas) {
+			inst := p.name + "-" + str(i)
+			pid := read_int(runf(inst, "pid"))
+			st := "Pending"
+			if alive(pid) {
+				st = "Running"
+			} else if read_file(runf(inst, "pod")) != "" {
+				st = "Exited"
+			}
+			out = append(out, Inst{name: inst, pod: p.name, state: st, pid: pid, restarts: read_int(runf(inst, "restarts"))})
+		}
+	}
+	return out
+}
+
+func cmd_apply(path) {
+	raw := read_file(path)
+	if !json_valid(raw) {
+		fail("not valid JSON: " + path)
+	}
+	p := parse(raw, Pod{})
+	if !valid_name(p.name) {
+		fail("name must be [a-z0-9-]{1,48}")
+	}
+	if len(p.cmd) == 0 {
+		fail("cmd is required")
+	}
+	if p.restart != "" && p.restart != "always" && p.restart != "never" {
+		fail("restart must be always|never")
+	}
+	write_file(home()+"/pods/"+p.name+".json", raw)
+	println("{\"applied\":\"" + p.name + "\"}")
+}
+
+func cmd_delete(name) {
+	if !valid_name(name) {
+		fail("bad name")
+	}
+	if remove(home()+"/pods/"+name+".json") != 0 {
+		fail("no such pod: " + name)
+	}
+	println("{\"deleted\":\"" + name + "\"}")
+}
+
+func usage() {
+	println("colony — lightweight orchestrator; pods are cell jails (M0, single node)")
+	println("usage:")
+	println("  colony apply -f pod.json   declare a pod (name, cmd[], replicas, restart always|never, net none|host, mem)")
+	println("  colony delete NAME         remove a pod; the agent stops its instances")
+	println("  colony get                 instances as JSON")
+	println("  colony logs INSTANCE       print an instance log")
+	println("  colony agent [--once] [--interval MS]   run the reconcile loop")
+	println("env: COLONY_HOME (default ~/.colony)")
+}
+
+func main() {
+	a := args()
+	if len(a) < 2 {
+		usage()
+		exit(2)
+	}
+	ensure_dirs()
+	c := a[1]
+	if c == "apply" {
+		if len(a) < 4 || a[2] != "-f" {
+			fail("usage: colony apply -f pod.json")
+		}
+		cmd_apply(a[3])
+	} else if c == "delete" {
+		if len(a) < 3 {
+			fail("usage: colony delete NAME")
+		}
+		cmd_delete(a[2])
+	} else if c == "get" {
+		println(json(instances()))
+	} else if c == "logs" {
+		if len(a) < 3 || !valid_name(a[2]) {
+			fail("usage: colony logs INSTANCE")
+		}
+		print(read_file(home() + "/logs/" + a[2] + ".log"))
+	} else if c == "agent" {
+		once := false
+		interval := 200
+		i := 2
+		for i < len(a) {
+			if a[i] == "--once" {
+				once = true
+			} else if a[i] == "--interval" && i+1 < len(a) {
+				interval = parse_int(a[i+1])
+				i = i + 1
+			}
+			i = i + 1
+		}
+		if once {
+			println("{\"actions\":" + str(reconcile()) + "}")
+			exit(0)
+		}
+		eprintln("colony agent: reconciling every " + str(interval) + "ms in " + home())
+		for {
+			arena {
+				n := reconcile()
+				if n > 0 {
+					eprintln("colony agent: " + str(n) + " actions")
+				}
+			}
+			sleep(interval)
+		}
+	} else if c == "--help" || c == "help" {
+		usage()
+	} else {
+		usage()
+		exit(2)
+	}
+}

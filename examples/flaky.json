@@ -1,0 +1,1 @@
+{"name":"flaky","cmd":["sh","-c","echo hello from $(hostname); sleep 1; exit 3"],"replicas":2,"restart":"always"}
