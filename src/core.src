@@ -15,6 +15,8 @@ type Pod struct {
 	binds []string
 	image string
 	image_sha256 string
+	env []string
+	secrets []string
 }
 
 type Inst struct {
@@ -39,6 +41,12 @@ type Svc struct {
 type Beat struct {
 	assign []Assign
 	services []Svc
+	secrets []Secret
+}
+
+type Secret struct {
+	name string
+	value string
 }
 
 type Assign struct {
@@ -77,6 +85,8 @@ func ensure_dirs() {
 	mkdir(home() + "/logs")
 	mkdir(home() + "/svc")
 	mkdir(home() + "/images")
+	mkdir(home() + "/secrets")
+	system("chmod 700 " + shq(home()+"/secrets"))
 }
 
 // cli-output-spec: typed errors on stderr, exit code == error.code.
@@ -140,7 +150,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256)))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p))))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -179,6 +189,16 @@ func check_pod(raw) (r) {
 		}
 		if web && len(p.image_sha256) != 64 {
 			return "an image URL needs image_sha256 (64 hex chars)"
+		}
+	}
+	for _, e := range p.env {
+		if !valid_env_name(env_key(e)) {
+			return "env entries are KEY=VALUE with KEY [A-Z_][A-Z0-9_]*"
+		}
+	}
+	for _, e := range p.secrets {
+		if !valid_env_name(env_key(e)) || !valid_name(env_val(e)) {
+			return "secrets entries are ENV_NAME=secret-name"
 		}
 	}
 	if p.replicas > 1000 {
@@ -248,11 +268,23 @@ func start(p, inst) (r) {
 	if port > 0 {
 		c = c + " --env-set PORT=" + str(port)
 	}
+	envf := runf(inst, "env")
+	keys := write_env_file(p, envf)
+	for _, k := range keys {
+		c = c + " --env " + k
+	}
+	if len(keys) > 0 {
+		// the subshell execs cell, so $! stays cell's pid
+		c = "( set -a; . " + shq(envf) + "; set +a; exec " + c
+	}
 	c = c + " --"
 	for _, a := range p.cmd {
 		c = c + " " + shq(a)
 	}
 	log := home() + "/logs/" + inst + ".log"
+	if len(keys) > 0 {
+		c = c + " )"
+	}
 	c = c + " >>" + shq(log) + " 2>&1 </dev/null & echo $!"
 	code, out, _ := exec(c)
 	if code != 0 {
@@ -275,6 +307,7 @@ func stop(inst) {
 	remove(runf(inst, "plast"))
 	remove(runf(inst, "port"))
 	remove(runf(inst, "reason"))
+	remove(runf(inst, "env"))
 }
 
 // lowest node port from 31000 not held by an instance on this node
@@ -399,6 +432,11 @@ func reconcile_list(want) (r) {
 				write_file(runf(inst, "reason"), why)
 				continue
 			}
+		}
+		miss := missing_secret(p)
+		if miss != "" {
+			write_file(runf(inst, "reason"), "secret not found: "+miss)
+			continue
 		}
 		remove(runf(inst, "reason"))
 		np := start(p, inst)
@@ -540,4 +578,95 @@ func ensure_image(p) (r) {
 	write_file(tmp+"/.colony-ok", k)
 	system("mv " + shq(tmp) + " " + shq(dir))
 	return ""
+}
+
+// env and secrets. Values reach the jail through a 0600 env file that the
+// launching shell sources, so they never appear on a command line.
+func env_key(e) (r) {
+	i := index(e, "=")
+	if i <= 0 {
+		return ""
+	}
+	return substr(e, 0, i)
+}
+
+func env_val(e) (r) {
+	i := index(e, "=")
+	if i < 0 {
+		return ""
+	}
+	return substr(e, i+1, len(e))
+}
+
+func valid_env_name(k) (r) {
+	if len(k) == 0 || len(k) > 64 {
+		return false
+	}
+	ok := "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
+	for _, i := range upto(len(k)) {
+		ch := substr(k, i, i+1)
+		if !contains(ok, ch) {
+			return false
+		}
+		if i == 0 && contains("0123456789", ch) {
+			return false
+		}
+	}
+	return true
+}
+
+func secret_path(name) (r) {
+	return home() + "/secrets/" + name
+}
+
+func missing_secret(p) (r) {
+	for _, e := range p.secrets {
+		if file_size(secret_path(env_val(e))) < 0 {
+			return env_val(e)
+		}
+	}
+	return ""
+}
+
+// a change of any referenced secret value changes the generation
+func secrets_digest(p) (r) {
+	if len(p.secrets) == 0 {
+		return ""
+	}
+	d := ""
+	for _, e := range p.secrets {
+		d = d + e + "=" + sha256(read_file(secret_path(env_val(e)))) + ";"
+	}
+	return sha256(d)
+}
+
+func write_env_file(p, path) (r) {
+	keys := []string{}
+	body := ""
+	for _, e := range p.env {
+		keys = append(keys, env_key(e))
+		body = body + env_key(e) + "=" + shq(env_val(e)) + "\n"
+	}
+	for _, e := range p.secrets {
+		keys = append(keys, env_key(e))
+		body = body + env_key(e) + "=" + shq(read_file(secret_path(env_val(e)))) + "\n"
+	}
+	if len(keys) > 0 {
+		system("umask 077 && : > " + shq(path))
+		write_file(path, body)
+	}
+	return keys
+}
+
+func secret_put(name, value) (r) {
+	system("umask 077 && : > " + shq(secret_path(name)))
+	return write_file(secret_path(name), value)
+}
+
+func secret_names() (r) {
+	out := []string{}
+	for _, f := range list_dir(home() + "/secrets") {
+		out = append(out, f)
+	}
+	return out
 }

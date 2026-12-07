@@ -60,6 +60,11 @@ func run_node(name, interval, addr, svchost) {
 			status, out, err := http_request("POST", server_url()+"/v1/heartbeat", auth_headers(), hb)
 			if err == "" && status == 200 {
 				beat := parse(out, Beat{})
+				for _, sc := range beat.secrets {
+					if valid_name(sc.name) && read_file(secret_path(sc.name)) != sc.value {
+						secret_put(sc.name, sc.value)
+					}
+				}
 				n := reconcile_list(beat.assign)
 				sync_services(beat.services, svchost, started)
 				if n > 0 {
@@ -92,6 +97,7 @@ func help_json() (r) {
 		"\"rollout\":{\"args\":[\"name\"],\"flags\":[],\"auth\":false}," +
 		"\"delete\":{\"args\":[\"name\"],\"flags\":[],\"auth\":false}," +
 		"\"logs\":{\"args\":[\"instance\"],\"flags\":[],\"auth\":false}," +
+		"\"secret\":{\"args\":[\"set|delete|list\",\"name\"],\"flags\":[],\"auth\":false,\"stdin\":\"secret value for set\"}," +
 		"\"nodes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\"],\"auth\":false}," +
 		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\"],\"auth\":true}," +
@@ -100,7 +106,7 @@ func help_json() (r) {
 		"\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
 		"\"help-json\":{\"args\":[],\"flags\":[],\"auth\":false}," +
 		"\"version\":{\"args\":[],\"flags\":[\"--json\"],\"auth\":false}}," +
-		"\"exit_codes\":{\"0\":\"success\",\"80\":\"invalid arguments\",\"85\":\"invalid value or spec\",\"90\":\"not authenticated (COLONY_TOKEN)\",\"92\":\"not found\",\"100\":\"server unreachable (retry)\",\"105\":\"server error\",\"110\":\"internal\",\"3\":\"daemon status: not running (cli-daemon-spec)\"}," +
+		"\"exit_codes\":{\"0\":\"success\",\"80\":\"invalid arguments\",\"82\":\"missing value\",\"85\":\"invalid value or spec\",\"90\":\"not authenticated (COLONY_TOKEN)\",\"92\":\"not found\",\"100\":\"server unreachable (retry)\",\"105\":\"server error\",\"110\":\"internal\",\"3\":\"daemon status: not running (cli-daemon-spec)\"}," +
 		"\"env\":[\"COLONY_HOME\",\"COLONY_SERVER\",\"COLONY_TOKEN\",\"COLONY_NODE_TIMEOUT_MS\",\"COLONY_PORT_BASE\",\"COLONY_HOST\",\"COLONY_PORT\"]," +
 		"\"see_also\":\"colony guide\"}"
 }
@@ -212,6 +218,43 @@ func main() {
 				die(92, "not_found", "no such pod: "+a[2], "colony get")
 			}
 			println(out)
+		}
+	} else if c == "secret" {
+		sub := ""
+		if len(a) > 2 {
+			sub = a[2]
+		}
+		if sub == "list" {
+			if remote {
+				println(api("GET", "/v1/secrets", ""))
+			} else {
+				println(json(secret_names()))
+			}
+			exit(0)
+		}
+		if len(a) < 4 || !valid_name(a[3]) || (sub != "set" && sub != "delete") {
+			die(80, "invalid_arguments", "secret set NAME (value on stdin) | secret delete NAME | secret list", "printf %s \"$VALUE\" | colony secret set db-pass")
+		}
+		if sub == "set" {
+			v := read_file("/dev/stdin")
+			if v == "" {
+				die(82, "missing_value", "secret value is read from stdin and was empty", "printf %s \"$VALUE\" | colony secret set "+a[3])
+			}
+			if remote {
+				println(api("PUT", "/v1/secrets/"+a[3], v))
+			} else {
+				secret_put(a[3], v)
+				println("{\"ok\":true,\"secret\":" + json_quote(a[3]) + "}")
+			}
+		} else {
+			if remote {
+				println(api("DELETE", "/v1/secrets/"+a[3], ""))
+			} else {
+				if remove(secret_path(a[3])) != 0 {
+					die(92, "not_found", "no such secret: "+a[3], "colony secret list")
+				}
+				println("{\"ok\":true,\"deleted\":" + json_quote(a[3]) + "}")
+			}
 		}
 	} else if c == "nodes" {
 		if !remote {

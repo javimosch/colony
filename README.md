@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.3.0 (M0–M5).** Not
+**Status: v0.4.0 (M0–M6).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,28 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## Config and secrets (M6)
+
+```json
+{"name":"api","cmd":["./api"],"env":["MODE=prod"],"secrets":["DB_PASSWORD=db-pass"]}
+```
+
+```sh
+printf %s "$PW" | colony secret set db-pass   # value on stdin, never in argv
+colony secret list                            # names only
+colony secret delete db-pass
+```
+
+`env` entries are `KEY=VALUE`. `secrets` entries map an env name to a stored
+secret. Secrets live in `$COLONY_HOME/secrets` (local) or on the server, in files
+of mode 0600. The server sends a node only the secrets that its assigned pods
+reference. Values reach the jail through a 0600 env file that the launching
+shell sources, so they never appear on a command line, and `get` never shows
+them. A changed secret value changes the spec generation, so rotation rolls
+the pod. An instance whose secret is missing stays `Pending` with
+`reason: secret not found: NAME`. Secrets travel in clear over HTTP until M16
+(TLS); keep the server on a private network.
 
 ## Running the control plane (M5)
 

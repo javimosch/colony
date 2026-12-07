@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.4.0 (2026-12-07)
+
+M6: config and secrets.
+
+- Pod `env` (`KEY=VALUE`) and `secrets` (`ENV=secret-name`).
+- `colony secret set NAME` (value on stdin) / `delete` / `list` (names only),
+  local or against the server (`/v1/secrets`).
+- Values are injected through a 0600 env file sourced by the launcher: not in
+  argv, not in `get`. Secret files are 0600 in a 0700 directory.
+- Nodes receive only the secrets their assigned pods reference.
+- Rotating a secret changes the generation and rolls the pod. A missing secret
+  shows as a `reason`.
+
 ## v0.3.0 (2026-12-07)
 
 M5: the agent-first daemon spec.

@@ -188,6 +188,29 @@ func handle(req) (r) {
 		}
 		return ok_json(out)
 	}
+	if index(req.path, "/v1/secrets") == 0 {
+		name := param(req.path, "/v1/secrets/")
+		if req.method == "GET" && req.path == "/v1/secrets" {
+			return ok_json(json(list_dir(sdir() + "/secrets")))
+		}
+		if !valid_name(name) {
+			return jerr("400 Bad Request", "secret name must be [a-z0-9-]{1,48}")
+		}
+		if req.method == "PUT" {
+			if len(req.body) > 65536 {
+				return jerr("400 Bad Request", "secret larger than 64 KiB")
+			}
+			system("umask 077 && : > " + shq(sdir()+"/secrets/"+name))
+			write_file(sdir()+"/secrets/"+name, req.body)
+			return ok_json("{\"ok\":true,\"secret\":" + json_quote(name) + "}")
+		}
+		if req.method == "DELETE" {
+			if remove(sdir()+"/secrets/"+name) != 0 {
+				return jerr("404 Not Found", "no such secret")
+			}
+			return ok_json("{\"ok\":true,\"deleted\":" + json_quote(name) + "}")
+		}
+	}
 	if req.method == "GET" && req.path == "/v1/nodes" {
 		return ok_json(node_view())
 	}
@@ -208,7 +231,19 @@ func handle(req) (r) {
 				mine = append(mine, a)
 			}
 		}
-		return ok_json("{\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view())) + "}")
+		need := make(map[string]int)
+		for _, a := range mine {
+			for _, e := range a.pod.secrets {
+				need[env_val(e)] = 1
+			}
+		}
+		sec := []Secret{}
+		for _, k := range keys(need) {
+			if file_size(sdir()+"/secrets/"+k) >= 0 {
+				sec = append(sec, Secret{name: k, value: read_file(sdir() + "/secrets/" + k)})
+			}
+		}
+		return ok_json("{\"secrets\":" + json(sec) + ",\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view())) + "}")
 	}
 	return jerr("404 Not Found", "no such route")
 }
@@ -221,6 +256,8 @@ func run_server(host, port) {
 	mkdir(sdir() + "/pods")
 	mkdir(sdir() + "/nodes")
 	mkdir(sdir() + "/assign")
+	mkdir(sdir() + "/secrets")
+	system("chmod 700 " + shq(sdir()+"/secrets"))
 	harden(1048576, 10000)
 	srv := listen_on(host, port)
 	if srv < 0 {
