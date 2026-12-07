@@ -14,7 +14,7 @@ breaks a MUST does not ship.
 | M4 | v0.2.0 | images + output/guide specs | app images (tarball → content-addressed dir, mounted read-only at /app); `help-json`, typed errors, exit codes 80-119, `guide` | done |
 | M5 | v0.3.0 | daemon spec | `serve`, `GET /_health`, `daemon start/stop/status` for the server (node agent: M14) | done |
 | M6 | v0.4.0 | config | `env` map, server-side secrets injected as env, never echoed by `get` | done |
-| M7 | v0.5.0 | jobs | run-to-completion pods (`kind: job`, completions, exit status) and `every_s` schedules | |
+| M7 | v0.5.0 | jobs | run-to-completion pods (`kind: job`, completions, exit status) and `every_s` schedules | done |
 | M8 | v0.6.0 | resources | memory requests, node capacity, fit-aware scheduling, `Pending` reasons | |
 | M9 | v0.7.0 | placement | node labels, `node_selector`, spread replicas across nodes | |
 | M10 | v0.8.0 | maintenance | `cordon`, `uncordon`, `drain` | |

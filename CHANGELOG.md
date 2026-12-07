@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.5.0 (2026-12-07)
+
+M7: jobs.
+
+- `kind: "job"`: run to completion; `Succeeded` on exit 0, retries with backoff
+  up to `backoff_limit` (default 3), then `Failed`.
+- `every_s`: rerun a succeeded job after N seconds.
+- `get` shows `exit_code` and `runs`; exit codes come from cell's
+  `--status-file`. A spec change reruns a finished job.
+
 ## v0.4.0 (2026-12-07)
 
 M6: config and secrets.

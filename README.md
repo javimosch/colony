@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.4.0 (M0–M6).** Not
+**Status: v0.5.0 (M0–M7).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,19 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## Jobs (M7)
+
+```json
+{"name":"backup","kind":"job","cmd":["./backup.sh"],"backoff_limit":3,"every_s":3600}
+```
+
+A `kind: "job"` pod runs each replica to completion. Exit 0 gives `Succeeded`.
+A non-zero exit is retried with backoff up to `backoff_limit` times (default 3),
+then the instance is `Failed`. `get` shows `exit_code` (from cell's status
+file) and `runs`. With `every_s`, a succeeded job runs again that many seconds
+after it finished: a simple interval schedule, not cron syntax. Changing the
+spec reruns a finished job. Jobs cannot `expose` a port.
 
 ## Config and secrets (M6)
 

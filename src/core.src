@@ -17,6 +17,9 @@ type Pod struct {
 	image_sha256 string
 	env []string
 	secrets []string
+	kind string
+	backoff_limit int
+	every_s int
 }
 
 type Inst struct {
@@ -30,6 +33,8 @@ type Inst struct {
 	addr string
 	port int
 	reason string
+	exit_code int
+	runs int
 }
 
 type Svc struct {
@@ -145,6 +150,12 @@ func norm_pod(p) (r) {
 	if p.probe_fails <= 0 {
 		p.probe_fails = 3
 	}
+	if p.kind == "" {
+		p.kind = "service"
+	}
+	if p.backoff_limit <= 0 {
+		p.backoff_limit = 3
+	}
 	return p
 }
 
@@ -201,6 +212,15 @@ func check_pod(raw) (r) {
 			return "secrets entries are ENV_NAME=secret-name"
 		}
 	}
+	if p.kind != "" && p.kind != "service" && p.kind != "job" {
+		return "kind must be service|job"
+	}
+	if p.kind == "job" && p.expose > 0 {
+		return "a job cannot expose a port"
+	}
+	if p.every_s < 0 || (p.every_s > 0 && p.kind != "job") {
+		return "every_s is for kind: job (seconds between successful runs)"
+	}
 	if p.replicas > 1000 {
 		return "replicas must be <= 1000"
 	}
@@ -253,7 +273,8 @@ func read_int(path) (r) {
 }
 
 func start(p, inst) (r) {
-	c := "cell run --quiet --no-audit --hostname " + inst + " --net " + shq(p.net)
+	remove(runf(inst, "status"))
+	c := "cell run --quiet --no-audit --hostname " + inst + " --net " + shq(p.net) + " --status-file " + shq(runf(inst, "status"))
 	if p.mem != "" {
 		c = c + " --mem " + shq(p.mem)
 	}
@@ -308,6 +329,11 @@ func stop(inst) {
 	remove(runf(inst, "port"))
 	remove(runf(inst, "reason"))
 	remove(runf(inst, "env"))
+	remove(runf(inst, "status"))
+	remove(runf(inst, "done"))
+	remove(runf(inst, "fails"))
+	remove(runf(inst, "runs"))
+	remove(runf(inst, "seen"))
 }
 
 // lowest node port from 31000 not held by an instance on this node
@@ -414,7 +440,11 @@ func reconcile_list(want) (r) {
 			continue
 		}
 		restarts := read_int(runf(inst, "restarts"))
-		if read_file(runf(inst, "pod")) != "" {
+		if p.kind == "job" && read_file(runf(inst, "pod")) != "" {
+			if !job_should_run(p, inst, now) {
+				continue
+			}
+		} else if read_file(runf(inst, "pod")) != "" {
 			if p.restart == "never" {
 				continue
 			}
@@ -462,8 +492,15 @@ func local_status(node) (r) {
 			st := "Exited"
 			if alive(pid) {
 				st = "Running"
+			} else {
+				d := trim(read_file(runf(inst, "done")))
+				if index(d, "ok") == 0 {
+					st = "Succeeded"
+				} else if index(d, "failed") == 0 {
+					st = "Failed"
+				}
 			}
-			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts")), gen: trim(read_file(runf(inst, "gen"))), port: read_int(runf(inst, "port")), reason: trim(read_file(runf(inst, "reason")))})
+			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts")), gen: trim(read_file(runf(inst, "gen"))), port: read_int(runf(inst, "port")), reason: trim(read_file(runf(inst, "reason"))), exit_code: last_exit(inst), runs: read_int(runf(inst, "runs"))})
 		} else if contains(f, ".reason") {
 			inst := replace(f, ".reason", "")
 			if read_file(runf(inst, "pod")) == "" {
@@ -669,4 +706,55 @@ func secret_names() (r) {
 		out = append(out, f)
 	}
 	return out
+}
+
+// jobs: run to completion. "done" holds "ok <ms>" or "failed <ms>".
+func last_exit(inst) (r) {
+	st := read_file(runf(inst, "status"))
+	if st == "" {
+		return -1
+	}
+	v, e := json_get(st, ".exit_code")
+	if e != "" {
+		return -1
+	}
+	return parse_int(v)
+}
+
+// called for a job instance that has run before and is not alive: record
+// that run's outcome once (keyed by its pid), then say whether to start again
+func job_should_run(p, inst, now) (r) {
+	pid := read_int(runf(inst, "pid"))
+	if read_int(runf(inst, "seen")) != pid {
+		write_file(runf(inst, "seen"), str(pid))
+		write_file(runf(inst, "runs"), str(read_int(runf(inst, "runs"))+1))
+		if last_exit(inst) == 0 {
+			write_file(runf(inst, "done"), "ok "+str(now))
+			remove(runf(inst, "fails"))
+		} else {
+			f := read_int(runf(inst, "fails")) + 1
+			write_file(runf(inst, "fails"), str(f))
+			if f > p.backoff_limit {
+				write_file(runf(inst, "done"), "failed "+str(now))
+			}
+		}
+	}
+	d := trim(read_file(runf(inst, "done")))
+	if trim(read_file(runf(inst, "gen"))) != gen_of(p) {
+		remove(runf(inst, "done"))
+		remove(runf(inst, "fails"))
+		return true
+	}
+	if d == "" {
+		f := read_int(runf(inst, "fails"))
+		return now-read_int(runf(inst, "last")) >= backoff_ms(f-1)
+	}
+	if index(d, "ok") == 0 && p.every_s > 0 {
+		at := parse_int(substr(d, 3, len(d)))
+		if now-at >= p.every_s*1000 {
+			remove(runf(inst, "done"))
+			return true
+		}
+	}
+	return false
 }

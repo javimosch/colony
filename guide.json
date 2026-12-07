@@ -6,7 +6,8 @@
     "instance": "one replica of a pod, named <pod>-<i>, running as a detached cell jail on one node",
     "local mode": "no server: desired state is $COLONY_HOME/pods, `colony agent` reconciles it",
     "cluster mode": "`colony server` holds desired state and places instances; `colony node` runs them; the CLI talks to the server when COLONY_SERVER is set",
-    "service": "a pod with `expose`: every node proxies that TCP port round-robin to the pod's Running instances on all nodes"
+    "service": "a pod with `expose`: every node proxies that TCP port round-robin to the pod's Running instances on all nodes",
+    "job": "a pod with kind: job; each replica runs to completion (Succeeded / Failed after backoff_limit retries); every_s reruns it on an interval"
   },
   "loop": [
     "write a pod spec (JSON file)",
@@ -57,6 +58,10 @@
     {
       "goal": "start a two-node cluster",
       "do": "colony daemon start --host 10.0.0.1; cat ~/.colony/token; COLONY_TOKEN=<token> COLONY_SERVER=http://10.0.0.1:7470 colony node --name n1 --addr 10.0.0.11"
+    },
+    {
+      "goal": "run a nightly-ish backup every hour",
+      "do": "{\"name\":\"backup\",\"kind\":\"job\",\"cmd\":[\"./backup.sh\"],\"every_s\":3600}"
     }
   ],
   "gotchas": [
