@@ -1,0 +1,185 @@
+// colony CLI: local mode (M0) and cluster mode (server / node / remote CLI).
+
+func server_url() (r) {
+	return env("COLONY_SERVER")
+}
+
+func auth_headers() (r) {
+	return []string{"Authorization: Bearer " + env("COLONY_TOKEN"), "Content-Type: application/json"}
+}
+
+// remote call; exits 3 when the server cannot be reached
+func api(method, path, body) (r) {
+	status, out, err := http_request(method, server_url()+path, auth_headers(), body)
+	if err != "" {
+		eprintln("{\"error\":\"server unreachable\",\"detail\":" + json_quote(err) + "}")
+		exit(3)
+	}
+	if status >= 400 {
+		eprintln(out)
+		exit(1)
+	}
+	return out
+}
+
+func local_get() (r) {
+	out := []Inst{}
+	seen := make(map[string]string)
+	for _, i := range local_status("local") {
+		seen[i.name] = json(i)
+	}
+	for _, a := range expand(load_pods_in(home() + "/pods")) {
+		i := Inst{name: a.inst, pod: a.pod.name, node: "local", state: "Pending"}
+		if has(seen, a.inst) {
+			i = parse(seen[a.inst], Inst{})
+		}
+		out = append(out, i)
+	}
+	return json(out)
+}
+
+func run_node(name, interval) {
+	if server_url() == "" {
+		fail("COLONY_SERVER must be set for a node")
+	}
+	if !valid_name(name) {
+		fail("node name must be [a-z0-9-]{1,48}")
+	}
+	eprintln("{\"node\":" + json_quote(name) + ",\"server\":" + json_quote(server_url()) + "}")
+	for {
+		arena {
+			hb := json(NodeStatus{name: name, at: 0, instances: local_status(name)})
+			status, out, err := http_request("POST", server_url()+"/v1/heartbeat", auth_headers(), hb)
+			if err == "" && status == 200 {
+				n := reconcile_list(parse(out, []Assign{}))
+				if n > 0 {
+					eprintln("{\"actions\":" + str(n) + "}")
+				}
+			} else {
+				// keep what is running; never act on a missing answer
+				eprintln("{\"warn\":\"heartbeat failed\",\"status\":" + str(status) + ",\"detail\":" + json_quote(err) + "}")
+			}
+		}
+		sleep(interval)
+	}
+}
+
+func flag(a, name, def) (r) {
+	i := 0
+	for i < len(a)-1 {
+		if a[i] == name {
+			return a[i+1]
+		}
+		i = i + 1
+	}
+	return def
+}
+
+func usage() {
+	println("colony — lightweight orchestrator; pods are cell jails")
+	println("")
+	println("local mode (one machine, no server):")
+	println("  colony agent [--once] [--interval MS]   reconcile $COLONY_HOME/pods")
+	println("")
+	println("cluster mode (COLONY_TOKEN required everywhere):")
+	println("  colony server [--host H] [--port P]     control plane (default 127.0.0.1:7470)")
+	println("  colony node --name N [--interval MS]    node agent, needs COLONY_SERVER")
+	println("  colony nodes                            cluster nodes as JSON")
+	println("")
+	println("both (remote when COLONY_SERVER is set, else local):")
+	println("  colony apply -f pod.json   declare a pod: name, cmd[], replicas, restart always|never, net none|host, mem")
+	println("  colony delete NAME         remove a pod")
+	println("  colony get                 instances as JSON")
+	println("  colony logs INSTANCE       print an instance log (on this machine)")
+	println("")
+	println("exit codes: 0 ok, 1 error, 2 usage, 3 server unreachable")
+}
+
+func main() {
+	a := args()
+	if len(a) < 2 {
+		usage()
+		exit(2)
+	}
+	ensure_dirs()
+	c := a[1]
+	remote := server_url() != ""
+	if c == "apply" {
+		if len(a) < 4 || a[2] != "-f" {
+			fail("usage: colony apply -f pod.json")
+		}
+		raw := read_file(a[3])
+		why := check_pod(raw)
+		if why != "" {
+			fail(why)
+		}
+		if remote {
+			println(api("PUT", "/v1/pods", raw))
+		} else {
+			p := parse(raw, Pod{})
+			write_file(home()+"/pods/"+p.name+".json", raw)
+			println("{\"applied\":" + json_quote(p.name) + "}")
+		}
+	} else if c == "delete" {
+		if len(a) < 3 || !valid_name(a[2]) {
+			fail("usage: colony delete NAME")
+		}
+		if remote {
+			println(api("DELETE", "/v1/pods/"+a[2], ""))
+		} else {
+			if remove(home()+"/pods/"+a[2]+".json") != 0 {
+				fail("no such pod: " + a[2])
+			}
+			println("{\"deleted\":" + json_quote(a[2]) + "}")
+		}
+	} else if c == "get" {
+		if remote {
+			println(api("GET", "/v1/pods", ""))
+		} else {
+			println(local_get())
+		}
+	} else if c == "nodes" {
+		if !remote {
+			fail("nodes needs COLONY_SERVER")
+		}
+		println(api("GET", "/v1/nodes", ""))
+	} else if c == "logs" {
+		if len(a) < 3 || !valid_name(a[2]) {
+			fail("usage: colony logs INSTANCE")
+		}
+		print(read_file(home() + "/logs/" + a[2] + ".log"))
+	} else if c == "server" {
+		run_server(flag(a, "--host", "127.0.0.1"), parse_int(flag(a, "--port", "7470")))
+	} else if c == "node" {
+		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")))
+	} else if c == "agent" {
+		interval := parse_int(flag(a, "--interval", "200"))
+		once := false
+		for _, x := range a {
+			if x == "--once" {
+				once = true
+			}
+		}
+		if once {
+			println("{\"actions\":" + str(reconcile_list(expand(load_pods_in(home()+"/pods")))) + "}")
+			exit(0)
+		}
+		eprintln("{\"agent\":\"local\",\"home\":" + json_quote(home()) + "}")
+		for {
+			arena {
+				n := reconcile_list(expand(load_pods_in(home() + "/pods")))
+				if n > 0 {
+					eprintln("{\"actions\":" + str(n) + "}")
+				}
+			}
+			sleep(interval)
+		}
+	} else if c == "--help" || c == "help" || c == "-h" {
+		usage()
+	} else if c == "version" || c == "--version" {
+		println("{\"version\":\"0.1.0-dev\"}")
+	} else {
+		usage()
+		exit(2)
+	}
+}

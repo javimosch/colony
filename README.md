@@ -5,10 +5,34 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: M0 spike, single node.** Not Kubernetes-compatible, no security claim.
+**Status: pre-release (`0.1.0-dev`), M1 done: multi-node cluster.** Not
+Kubernetes-compatible, no security claim. See [VISION](VISION.md),
+[NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
+
+## Cluster mode (M1)
 
 ```sh
-./build.sh                         # -> build/colony (~50 KB)
+export COLONY_TOKEN=$(head -c 24 /dev/urandom | base64)   # same on every machine
+colony server --host 0.0.0.0 --port 7470                  # control plane
+COLONY_SERVER=http://ctl:7470 colony node --name n1       # on each node
+export COLONY_SERVER=http://ctl:7470
+colony apply -f examples/web.json && colony get && colony nodes
+```
+
+The server keeps desired state in plain files and runs one scheduler
+goroutine. That goroutine is the only writer of placements: each instance goes
+to the live node with the fewest instances. Nodes send a heartbeat every second
+and get back exactly the instances they should run. A node silent for 10 s
+(`COLONY_NODE_TIMEOUT_MS`) is NotReady, and its instances are placed elsewhere.
+A node that cannot reach the server **keeps running what it has**, so a
+partitioned node and its replacement can run the same instance at once until
+the partition heals. There is no fencing yet. Exit codes: 0 ok, 1 error,
+2 usage, 3 server unreachable.
+
+## Local mode (M0)
+
+```sh
+./build.sh                         # -> build/colony (~120 KB)
 colony apply -f examples/web.json  # declare desired state
 colony agent                       # reconcile loop (200 ms)
 colony get                         # instances as JSON
@@ -37,12 +61,17 @@ This is not like-for-like: colony M0 has no API server, scheduler, images, overl
 or probes, which is exactly where k3s spends its time and memory. Read it as the floor
 colony starts from, not a finished comparison. Single run, no repetition.
 
-## M0 limits (honest)
-- one node; no scheduler, no API server (the spec dir *is* the API)
+## Tests
+
+`tests/local.sh` and `tests/cluster.sh` (server and 2 nodes on localhost:
+spread, auth, node loss → reschedule, scale, delete). Each takes under 10 s.
+
+## Limits (honest)
+- server is a single point of control: no HA, no TLS. Put it behind a TLS proxy or a private network
+- no fencing of partitioned nodes (see above)
 - pods run host binaries (cell binds /usr read-only); no OCI images yet
 - networking: loopback-only or host net; no pod overlay, no Services
 - no readiness/liveness probes
 
 ## Next
-M1: HTTP control plane + multi-node join + scheduler · M2: OCI rootfs unpack ·
-M3: veth/WireGuard pod network · M4: spore runtime class · bench vs k3s on rbm4.
+See [ROADMAP](ROADMAP.md).

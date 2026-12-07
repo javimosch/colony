@@ -1,0 +1,262 @@
+// colony core: types, pod spec handling, and the node-local runtime
+// (start/stop cell jails, reconcile a desired instance list).
+
+type Pod struct {
+	name string
+	cmd []string
+	replicas int
+	restart string
+	net string
+	mem string
+}
+
+type Inst struct {
+	name string
+	pod string
+	node string
+	state string
+	pid int
+	restarts int
+}
+
+type Assign struct {
+	inst string
+	pod Pod
+}
+
+type NodeStatus struct {
+	name string
+	at int
+	instances []Inst
+}
+
+func upto(n) (r) {
+	r = []int{}
+	k := 0
+	for k < n {
+		r = append(r, k)
+		k = k + 1
+	}
+}
+
+func home() (r) {
+	h := env("COLONY_HOME")
+	if h == "" {
+		h = env("HOME") + "/.colony"
+	}
+	return h
+}
+
+func ensure_dirs() {
+	mkdir(home())
+	mkdir(home() + "/pods")
+	mkdir(home() + "/run")
+	mkdir(home() + "/logs")
+}
+
+func fail(msg) {
+	eprintln("{\"error\":" + json_quote(msg) + "}")
+	exit(1)
+}
+
+func shq(s) (r) {
+	return "'" + replace(s, "'", "'\\''") + "'"
+}
+
+func valid_name(n) (r) {
+	if len(n) == 0 || len(n) > 48 {
+		return false
+	}
+	ok := "abcdefghijklmnopqrstuvwxyz0123456789-"
+	for _, i := range upto(len(n)) {
+		if !contains(ok, substr(n, i, 1)) {
+			return false
+		}
+	}
+	return true
+}
+
+func norm_pod(p) (r) {
+	if p.replicas < 1 {
+		p.replicas = 1
+	}
+	if p.restart == "" {
+		p.restart = "always"
+	}
+	if p.net == "" {
+		p.net = "none"
+	}
+	return p
+}
+
+// "" when the spec is acceptable, else the reason
+func check_pod(raw) (r) {
+	if !json_valid(raw) {
+		return "spec is not valid JSON"
+	}
+	p := parse(raw, Pod{})
+	if !valid_name(p.name) {
+		return "name must be [a-z0-9-]{1,48}"
+	}
+	if len(p.cmd) == 0 {
+		return "cmd is required"
+	}
+	if p.restart != "" && p.restart != "always" && p.restart != "never" {
+		return "restart must be always|never"
+	}
+	if p.net != "" && p.net != "none" && p.net != "host" {
+		return "net must be none|host"
+	}
+	if p.replicas > 1000 {
+		return "replicas must be <= 1000"
+	}
+	return ""
+}
+
+func load_pods_in(dir) (r) {
+	out := []Pod{}
+	for _, f := range list_dir(dir) {
+		if contains(f, ".json") {
+			out = append(out, norm_pod(parse(read_file(dir+"/"+f), Pod{})))
+		}
+	}
+	return out
+}
+
+// desired instances of a pod set, in stable order
+func expand(pods) (r) {
+	out := []Assign{}
+	for _, p := range pods {
+		for _, i := range upto(p.replicas) {
+			out = append(out, Assign{inst: p.name + "-" + str(i), pod: p})
+		}
+	}
+	return out
+}
+
+func alive(pid) (r) {
+	if pid <= 0 {
+		return false
+	}
+	st := read_file("/proc/" + str(pid) + "/stat")
+	if st == "" {
+		return false
+	}
+	i := index(st, ") ")
+	if i < 0 {
+		return false
+	}
+	s := substr(st, i+2, 1)
+	return s != "Z" && s != "X"
+}
+
+func runf(inst, ext) (r) {
+	return home() + "/run/" + inst + "." + ext
+}
+
+func read_int(path) (r) {
+	return parse_int(trim(read_file(path)))
+}
+
+func start(p, inst) (r) {
+	c := "cell run --quiet --no-audit --hostname " + inst + " --net " + shq(p.net)
+	if p.mem != "" {
+		c = c + " --mem " + shq(p.mem)
+	}
+	c = c + " --"
+	for _, a := range p.cmd {
+		c = c + " " + shq(a)
+	}
+	log := home() + "/logs/" + inst + ".log"
+	c = c + " >>" + shq(log) + " 2>&1 </dev/null & echo $!"
+	code, out, _ := exec(c)
+	if code != 0 {
+		return -1
+	}
+	return parse_int(trim(out))
+}
+
+func stop(inst) {
+	pid := read_int(runf(inst, "pid"))
+	if alive(pid) {
+		system("kill -TERM " + str(pid) + " 2>/dev/null")
+	}
+	remove(runf(inst, "pid"))
+	remove(runf(inst, "restarts"))
+	remove(runf(inst, "last"))
+	remove(runf(inst, "pod"))
+}
+
+func backoff_ms(restarts) (r) {
+	b := 100
+	k := 0
+	for k < restarts && b < 10000 {
+		b = b * 2
+		k = k + 1
+	}
+	if b > 10000 {
+		b = 10000
+	}
+	return b
+}
+
+// make this node run exactly `want`; returns the number of actions taken
+func reconcile_list(want) (r) {
+	actions := 0
+	keep := make(map[string]int)
+	for _, a := range want {
+		keep[a.inst] = 1
+	}
+	for _, f := range list_dir(home() + "/run") {
+		if contains(f, ".pod") {
+			inst := replace(f, ".pod", "")
+			if !has(keep, inst) {
+				stop(inst)
+				actions = actions + 1
+			}
+		}
+	}
+	now := now_ms()
+	for _, a := range want {
+		inst := a.inst
+		p := a.pod
+		pid := read_int(runf(inst, "pid"))
+		if alive(pid) {
+			continue
+		}
+		restarts := read_int(runf(inst, "restarts"))
+		if read_file(runf(inst, "pod")) != "" {
+			if p.restart == "never" {
+				continue
+			}
+			if now-read_int(runf(inst, "last")) < backoff_ms(restarts) {
+				continue
+			}
+			restarts = restarts + 1
+		}
+		np := start(p, inst)
+		write_file(runf(inst, "pid"), str(np))
+		write_file(runf(inst, "restarts"), str(restarts))
+		write_file(runf(inst, "last"), str(now))
+		write_file(runf(inst, "pod"), p.name)
+		actions = actions + 1
+	}
+	return actions
+}
+
+// what this node is actually running
+func local_status(node) (r) {
+	out := []Inst{}
+	for _, f := range list_dir(home() + "/run") {
+		if contains(f, ".pod") {
+			inst := replace(f, ".pod", "")
+			pid := read_int(runf(inst, "pid"))
+			st := "Exited"
+			if alive(pid) {
+				st = "Running"
+			}
+			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts"))})
+		}
+	}
+	return out
+}

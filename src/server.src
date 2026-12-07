@@ -1,0 +1,207 @@
+// colony server: the control plane. State is plain files under
+// $COLONY_HOME/server: pods/ (desired), nodes/ (last heartbeat per node),
+// assign/ (instance -> node). Only the scheduler goroutine writes assign/,
+// so placement has a single writer.
+
+func sdir() (r) {
+	return home() + "/server"
+}
+
+func node_dead_ms() (r) {
+	n := parse_int(env("COLONY_NODE_TIMEOUT_MS"))
+	if n <= 0 {
+		n = 10000
+	}
+	return n
+}
+
+func load_nodes() (r) {
+	out := []NodeStatus{}
+	for _, f := range list_dir(sdir() + "/nodes") {
+		if contains(f, ".json") {
+			out = append(out, parse(read_file(sdir()+"/nodes/"+f), NodeStatus{}))
+		}
+	}
+	return out
+}
+
+func node_live(n, now) (r) {
+	return now-n.at < node_dead_ms()
+}
+
+// one scheduling pass: drop stale assignments, place unplaced instances on
+// the live node with the fewest instances
+func schedule() (r) {
+	moves := 0
+	now := now_ms()
+	want := expand(load_pods_in(sdir() + "/pods"))
+	keep := make(map[string]int)
+	for _, a := range want {
+		keep[a.inst] = 1
+	}
+	for _, f := range list_dir(sdir() + "/assign") {
+		if !has(keep, f) {
+			remove(sdir() + "/assign/" + f)
+		}
+	}
+	load := make(map[string]int)
+	live := []string{}
+	for _, n := range load_nodes() {
+		if node_live(n, now) {
+			live = append(live, n.name)
+			load[n.name] = 0
+		}
+	}
+	for _, a := range want {
+		cur := trim(read_file(sdir() + "/assign/" + a.inst))
+		if cur != "" && has(load, cur) {
+			load[cur] = load[cur] + 1
+		}
+	}
+	if len(live) == 0 {
+		return 0
+	}
+	for _, a := range want {
+		cur := trim(read_file(sdir() + "/assign/" + a.inst))
+		if cur != "" && has(load, cur) {
+			continue
+		}
+		best := live[0]
+		for _, cand := range live {
+			if load[cand] < load[best] {
+				best = cand
+			}
+		}
+		write_file(sdir()+"/assign/"+a.inst, best)
+		load[best] = load[best] + 1
+		moves = moves + 1
+	}
+	return moves
+}
+
+func scheduler_loop() {
+	for {
+		arena {
+			n := schedule()
+			if n > 0 {
+				eprintln("{\"scheduled\":" + str(n) + "}")
+			}
+		}
+		sleep(500)
+	}
+}
+
+func authed(req) (r) {
+	t := env("COLONY_TOKEN")
+	return t != "" && header(req, "Authorization") == "Bearer "+t
+}
+
+func jerr(status, msg) (r) {
+	return response(status, "application/json", "{\"error\":"+json_quote(msg)+"}")
+}
+
+func cluster_view() (r) {
+	now := now_ms()
+	seen := make(map[string]string)
+	for _, n := range load_nodes() {
+		if node_live(n, now) {
+			for _, i := range n.instances {
+				seen[i.name] = json(i)
+			}
+		}
+	}
+	out := []Inst{}
+	for _, a := range expand(load_pods_in(sdir() + "/pods")) {
+		node := trim(read_file(sdir() + "/assign/" + a.inst))
+		i := Inst{name: a.inst, pod: a.pod.name, node: node, state: "Pending"}
+		if has(seen, a.inst) {
+			rep := parse(seen[a.inst], Inst{})
+			if rep.node == node {
+				i = rep
+			}
+		}
+		out = append(out, i)
+	}
+	return out
+}
+
+func node_view() (r) {
+	now := now_ms()
+	out := "["
+	first := true
+	for _, n := range load_nodes() {
+		st := "NotReady"
+		if node_live(n, now) {
+			st = "Ready"
+		}
+		if !first {
+			out = out + ","
+		}
+		first = false
+		out = out + "{\"name\":" + json_quote(n.name) + ",\"state\":\"" + st + "\",\"instances\":" + str(len(n.instances)) + ",\"last_seen_ms\":" + str(now-n.at) + "}"
+	}
+	return out + "]"
+}
+
+func handle(req) (r) {
+	if req.path == "/healthz" {
+		return ok_json("{\"ok\":true}")
+	}
+	if !authed(req) {
+		return jerr("401 Unauthorized", "missing or wrong bearer token")
+	}
+	if req.method == "GET" && req.path == "/v1/pods" {
+		return ok_json(json(cluster_view()))
+	}
+	if req.method == "PUT" && req.path == "/v1/pods" {
+		why := check_pod(req.body)
+		if why != "" {
+			return jerr("400 Bad Request", why)
+		}
+		p := parse(req.body, Pod{})
+		write_file(sdir()+"/pods/"+p.name+".json", req.body)
+		return ok_json("{\"applied\":" + json_quote(p.name) + "}")
+	}
+	if req.method == "DELETE" && index(req.path, "/v1/pods/") == 0 {
+		name := param(req.path, "/v1/pods/")
+		if !valid_name(name) || remove(sdir()+"/pods/"+name+".json") != 0 {
+			return jerr("404 Not Found", "no such pod")
+		}
+		return ok_json("{\"deleted\":" + json_quote(name) + "}")
+	}
+	if req.method == "GET" && req.path == "/v1/nodes" {
+		return ok_json(node_view())
+	}
+	if req.method == "POST" && req.path == "/v1/heartbeat" {
+		if !json_valid(req.body) {
+			return jerr("400 Bad Request", "heartbeat is not valid JSON")
+		}
+		n := parse(req.body, NodeStatus{})
+		if !valid_name(n.name) {
+			return jerr("400 Bad Request", "node name must be [a-z0-9-]{1,48}")
+		}
+		n.at = now_ms()
+		write_file(sdir()+"/nodes/"+n.name+".json", json(n))
+		mine := []Assign{}
+		for _, a := range expand(load_pods_in(sdir() + "/pods")) {
+			if trim(read_file(sdir()+"/assign/"+a.inst)) == n.name {
+				mine = append(mine, a)
+			}
+		}
+		return ok_json(json(mine))
+	}
+	return jerr("404 Not Found", "no such route")
+}
+
+func run_server(host, port) {
+	if env("COLONY_TOKEN") == "" {
+		fail("COLONY_TOKEN must be set for the server")
+	}
+	mkdir(sdir())
+	mkdir(sdir() + "/pods")
+	mkdir(sdir() + "/nodes")
+	mkdir(sdir() + "/assign")
+	harden(1048576, 10000)
+	go scheduler_loop()
+	serve_on_quiet(host, port, handle)
+}

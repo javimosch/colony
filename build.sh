@@ -1,7 +1,9 @@
 #!/bin/sh
+# Build build/colony. MACHIN_SRC points at a machin checkout (for frameworks).
 set -eu
 cd "$(dirname "$0")"
+F=${MACHIN_SRC:-$HOME/ai/machin}/framework
 mkdir -p build
-machin encode src/colony.src > colony.mfl
+machin encode "$F/machweb.src" "$F/json.src" src/core.src src/server.src src/main.src > colony.mfl
 machin build colony.mfl -o build/colony
 echo "built build/colony"
