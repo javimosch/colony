@@ -36,6 +36,7 @@ func sched_reason(inst, why) {
 		remove(sdir() + "/reason/" + inst)
 	} else if trim(read_file(sdir()+"/reason/"+inst)) != why {
 		write_file(sdir()+"/reason/"+inst, why)
+		emit_event(sdir(), "Warning", "Unschedulable", inst, why)
 	}
 }
 
@@ -66,6 +67,12 @@ func schedule() (r) {
 	capm := make(map[string]int)
 	live := []NodeStatus{}
 	for _, n := range load_nodes() {
+		if !node_live(n, now) && file_size(sdir()+"/lost/"+n.name) < 0 {
+			write_file(sdir()+"/lost/"+n.name, str(now))
+			emit_event(sdir(), "Warning", "NodeLost", n.name, "no heartbeat for "+str(now-n.at)+" ms; its instances will move")
+		} else if node_live(n, now) {
+			remove(sdir() + "/lost/" + n.name)
+		}
 		if node_live(n, now) && file_size(sdir()+"/cordon/"+n.name) < 0 {
 			live = append(live, n)
 			load[n.name] = 0
@@ -121,6 +128,7 @@ func schedule() (r) {
 		}
 		sched_reason(a.inst, "")
 		write_file(sdir()+"/assign/"+a.inst, best)
+		emit_event(sdir(), "Normal", "Scheduled", a.inst, "placed on "+best)
 		podon[a.pod.name+"@"+best] = podon[a.pod.name+"@"+best] + 1
 		load[best] = load[best] + 1
 		used[best] = used[best] + need
@@ -222,6 +230,7 @@ func handle(req) (r) {
 		}
 		p := parse(req.body, Pod{})
 		write_file(sdir()+"/pods/"+p.name+".json", req.body)
+		emit_event(sdir(), "Normal", "Applied", p.name, "generation "+gen_of(norm_pod(p)))
 		return ok_json("{\"ok\":true,\"applied\":" + json_quote(p.name) + "}")
 	}
 	if req.method == "DELETE" && index(req.path, "/v1/pods/") == 0 {
@@ -229,6 +238,7 @@ func handle(req) (r) {
 		if !valid_name(name) || remove(sdir()+"/pods/"+name+".json") != 0 {
 			return jerr("404 Not Found", "no such pod")
 		}
+		emit_event(sdir(), "Normal", "Deleted", name, "pod deleted")
 		return ok_json("{\"ok\":true,\"deleted\":" + json_quote(name) + "}")
 	}
 	if req.method == "GET" && index(req.path, "/v1/rollout/") == 0 {
@@ -279,6 +289,13 @@ func handle(req) (r) {
 		} else {
 			return jerr("404 Not Found", "unknown node action "+act)
 		}
+		rs := "NodeCordoned"
+		if act == "uncordon" {
+			rs = "NodeUncordoned"
+		} else if act == "drain" {
+			rs = "NodeDrained"
+		}
+		emit_event(sdir(), "Normal", rs, nm, "by API")
 		moved := 0
 		if act == "drain" {
 			for _, f := range list_dir(sdir() + "/assign") {
@@ -289,6 +306,13 @@ func handle(req) (r) {
 			}
 		}
 		return ok_json("{\"ok\":true,\"node\":" + json_quote(nm) + ",\"action\":" + json_quote(act) + ",\"evicted\":" + str(moved) + "}")
+	}
+	if req.method == "GET" && index(req.path, "/v1/events") == 0 {
+		pre := ""
+		if len(req.path) > 11 {
+			pre = substr(req.path, 11, len(req.path))
+		}
+		return ok_json(read_events(sdir(), pre, 200))
 	}
 	if req.method == "GET" && req.path == "/v1/nodes" {
 		return ok_json(node_view())
@@ -302,6 +326,27 @@ func handle(req) (r) {
 			return jerr("400 Bad Request", "node name must be [a-z0-9-]{1,48}")
 		}
 		n.at = now_ms()
+		prevf := read_file(sdir() + "/nodes/" + n.name + ".json")
+		if prevf == "" || !node_live(parse(prevf, NodeStatus{}), n.at) {
+			emit_event(sdir(), "Normal", "NodeReady", n.name, "heartbeat from "+n.addr)
+		}
+		if prevf != "" {
+			old := parse(prevf, NodeStatus{})
+			for _, ni := range n.instances {
+				for _, oi := range old.instances {
+					if oi.name == ni.name {
+						if ni.restarts > oi.restarts {
+							emit_event(sdir(), "Warning", "Restarted", ni.name, "restart #"+str(ni.restarts)+" on "+n.name)
+						} else if ni.state != oi.state && ni.state != "Running" {
+							emit_event(sdir(), "Normal", ni.state, ni.name, "on "+n.name+" "+ni.reason)
+						}
+						if ni.ready && !oi.ready {
+							emit_event(sdir(), "Normal", "Ready", ni.name, "on "+n.name)
+						}
+					}
+				}
+			}
+		}
 		write_file(sdir()+"/nodes/"+n.name+".json", json(n))
 		mine := []Assign{}
 		pods := load_pods_in(sdir() + "/pods")
@@ -337,6 +382,7 @@ func run_server(host, port) {
 	mkdir(sdir() + "/assign")
 	mkdir(sdir() + "/reason")
 	mkdir(sdir() + "/cordon")
+	mkdir(sdir() + "/lost")
 	mkdir(sdir() + "/secrets")
 	system("chmod 700 " + shq(sdir()+"/secrets"))
 	harden(1048576, 10000)

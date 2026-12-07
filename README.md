@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.10.0 (M0–M12).** Not
+**Status: v0.11.0 (M0–M13).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,15 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## Events (M13)
+
+`colony events [PREFIX]` returns the server's last 200 events as JSON, newest
+last, optionally only objects starting with PREFIX:
+`{"at":ms,"type":"Normal|Warning","reason":"Scheduled","object":"web-0","message":"placed on n1"}`.
+Reasons: Applied, Deleted, Scheduled, Unschedulable, NodeReady, NodeLost,
+NodeCordoned, NodeUncordoned, NodeDrained, Restarted, Ready, Succeeded,
+Failed. They live in `server/events.jsonl` (one rotation at 1 MiB).
 
 ## Service discovery (M12)
 

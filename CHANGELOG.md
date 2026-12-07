@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.11.0 (2026-12-07)
+
+M13: events. `colony events [PREFIX]` / `GET /v1/events/PREFIX`, recorded by
+the server as JSONL with one 1 MiB rotation.
+
 ## v0.10.0 (2026-12-07)
 
 M12: service discovery through `COLONY_SVC_<NAME>` env vars, injected at start.

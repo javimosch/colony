@@ -44,7 +44,8 @@
     "serve [--host H] [--port P]": "cluster control plane in the foreground (default 127.0.0.1:7470); creates $COLONY_HOME/token if COLONY_TOKEN is unset",
     "daemon start|stop|status [--host H] [--port P]": "run serve in the background; stop signals only a server it started (verified through /_health)",
     "secret set NAME | secret delete NAME | secret list": "manage secrets; set reads the value from stdin",
-    "cordon|uncordon|drain NODE": "node maintenance against COLONY_SERVER; drain = cordon + reschedule the node's instances"
+    "cordon|uncordon|drain NODE": "node maintenance against COLONY_SERVER; drain = cordon + reschedule the node's instances",
+    "events [PREFIX]": "last 200 cluster events (JSON array), optionally filtered by object prefix; the first thing to read when something is Pending or flapping"
   },
   "examples": [
     {

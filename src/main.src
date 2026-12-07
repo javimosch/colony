@@ -113,6 +113,7 @@ func help_json() (r) {
 		"\"cordon\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"uncordon\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"drain\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
+		"\"events\":{\"args\":[\"[prefix]\"],\"flags\":[],\"auth\":true}," +
 		"\"nodes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\"],\"auth\":false}," +
 		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\"],\"auth\":true}," +
@@ -279,6 +280,18 @@ func main() {
 			die(80, "needs_server", c+" acts on a cluster: set COLONY_SERVER", "COLONY_SERVER=http://ctl:7470 colony "+c+" "+a[2])
 		}
 		println(api("POST", "/v1/nodes/"+a[2]+"/"+c, ""))
+	} else if c == "events" {
+		pre := ""
+		if len(a) > 2 && index(a[2], "-") != 0 {
+			pre = a[2]
+			if !valid_name(pre) {
+				die(80, "invalid_arguments", "events [POD-OR-NODE]", "colony events web")
+			}
+		}
+		if !remote {
+			die(80, "needs_server", "events are recorded by the server: set COLONY_SERVER", "COLONY_SERVER=http://ctl:7470 colony events")
+		}
+		println(api("GET", "/v1/events/"+pre, ""))
 	} else if c == "nodes" {
 		if !remote {
 			die(90, "no_server", "nodes needs a cluster", "export COLONY_SERVER=http://HOST:7470")

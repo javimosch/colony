@@ -874,3 +874,36 @@ func selector_ok(sel, labels) (r) {
 	}
 	return true
 }
+
+// events: one JSON object per line in <dir>/events.jsonl, appended with
+// O_APPEND (atomic for one short line); rotated to events.1.jsonl past 1 MiB
+func emit_event(dir, typ, reason, obj, msg) {
+	f := dir + "/events.jsonl"
+	if file_size(f) > 1048576 {
+		system("mv -f " + shq(f) + " " + shq(dir+"/events.1.jsonl"))
+	}
+	line := "{\"at\":" + str(now_ms()) + ",\"type\":" + json_quote(typ) + ",\"reason\":" + json_quote(reason) + ",\"object\":" + json_quote(obj) + ",\"message\":" + json_quote(msg) + "}"
+	system("printf '%s\\n' " + shq(line) + " >> " + shq(f))
+}
+
+// the last n events, optionally only those whose object starts with prefix
+func read_events(dir, prefix, n) (r) {
+	all := split(read_file(dir+"/events.1.jsonl")+read_file(dir+"/events.jsonl"), "\n")
+	out := []string{}
+	for _, l := range all {
+		if l == "" {
+			continue
+		}
+		if prefix != "" {
+			o, _ := json_get(l, ".object")
+			if index(o, "\""+prefix) != 0 {
+				continue
+			}
+		}
+		out = append(out, l)
+	}
+	if len(out) > n {
+		out = out[len(out)-n:]
+	}
+	return "[" + join(out, ",") + "]"
+}

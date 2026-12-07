@@ -20,7 +20,7 @@ breaks a MUST does not ship.
 | M10 | v0.8.0 | maintenance | `cordon`, `uncordon`, `drain` | done |
 | M11 | v0.9.0 | readiness | readiness probes; only Ready instances receive service traffic | done |
 | M12 | v0.10.0 | discovery | every pod gets `COLONY_SVC_<NAME>=host:port` for each service | done |
-| M13 | v0.11.0 | events | append-only event log (`colony events`): placements, restarts, probe failures | |
+| M13 | v0.11.0 | events | append-only event log (`colony events`): placements, restarts, probe failures | done |
 | M14 | v0.12.0 | remote logs | `colony logs` from anywhere, fetched through the server from the node | |
 | M15 | v0.13.0 | metrics | `GET /metrics` in Prometheus text format | |
 | M16 | v0.14.0 | transport security | TLS on the server, per-node join tokens | |
