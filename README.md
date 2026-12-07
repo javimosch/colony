@@ -5,10 +5,10 @@
 A lightweight, k8s-shaped orchestrator in [machin](https://github.com/javimosch/machin)
 whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
-VM pods come later as a second runtime class.
+KVM guests are a second runtime class, still a spike (M19).
 
-**Status: v0.17.0 (M0–M19).** Not
-Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
+**Status: v1.0.0 (M0–M20).** Not
+Kubernetes-compatible, no security review: 1.0 freezes the CLI, the pod spec and the HTTP API, it is not a security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
 ## Cluster mode (M1)
@@ -308,7 +308,28 @@ Pod spec: `name`, `cmd[]`, `replicas`, `restart` (`always`|`never`),
 (default `~/.colony`): `pods/` = desired, `run/` = actual. Crash-looping pods
 back off exponentially (100 ms → 10 s).
 
-## First numbers (2026-12-07)
+## 1.0 numbers (2026-12-07)
+
+Same kind of throwaway Debian 12 KVM VM on pve2 (2 vCPU, 2 GB RAM, 4 GB disk),
+destroyed afterwards. colony v1.0 ran in **cluster mode**: `serve` plus one
+`node` on the VM, with 1 s heartbeats (`bench.sh`). k3s v1.37.3 ran its default
+install, with the busybox image pulled first and pods requesting 1m CPU / 1Mi
+memory. Two runs each for colony, one for k3s.
+
+| | colony v1.0 (server + node) | k3s v1.37.3 |
+|---|---|---|
+| 50 pods → Running | **2.1–2.2 s** | 45.7 s |
+| 100 pods → Running | **2.6–2.8 s** | 0 Running after 60 s; 42 MB of memory left |
+| node ready | first heartbeat (1 s) | 22.4 s after the install started |
+| RSS with 100 pods | **5.1 MB** server + 3.5 MB node | 656–770 MB k3s-server + 122–219 MB containerd |
+
+colony's time is now mostly heartbeat latency: the node learns its
+assignments on its next heartbeat, and `get` sees them Running one heartbeat
+later. Local mode (M0, below) has no such wait. colony still has no overlay
+network, no OCI images and no HA control plane, so this is not like-for-like.
+The k3s 100-pod run started 30 s after the 50-pod deployment was deleted.
+
+## First numbers (2026-12-07, M0)
 Throwaway Debian 12 KVM VM on pve2: 2 vCPU, 2 GB RAM, 6 GB disk. Each pod is a
 `sleep`; for k3s the busybox image was pulled beforehand and pods requested 1m CPU / 1Mi memory.
 
@@ -326,17 +347,23 @@ colony starts from, not a finished comparison. Single run, no repetition.
 
 ## Tests
 
-`tests/all.sh` runs every suite: `tests/local.sh`, `tests/images.sh`, `tests/conformance.sh`, `tests/lifecycle.sh` (probe restart, rolling update never below 2/3 Running), `tests/cluster.sh` and `tests/services.sh` (round-robin locally and across 2 nodes, scale-down follows) (server and 2 nodes on localhost:
-spread, auth, node loss → reschedule, scale, delete). Each takes under 10 s.
+`tests/all.sh` runs the 20 suites under `tests/`, four at a time, each capped
+at 30 s (about 17 s in all on a laptop). `tests/conformance.sh` runs
+[cli-spec-conformance](https://github.com/javimosch/cli-spec-conformance)
+(output, guide and daemon specs). `tests/spore.sh` needs /dev/kvm, a kernel and
+the guest initrd, and says so when it skips. CI (`.github/workflows/ci.yml`)
+builds with machin v0.150.0 and runs the conformance check and the suites.
 
 ## Limits (honest)
-- server is a single point of control: no HA, no TLS. Put it behind a TLS proxy or a private network
+- server is a single point of control: no HA. TLS is native (M16), but the node log API is plain HTTP
 - no fencing of partitioned nodes (see above)
 - images are app tarballs run with the host's /usr, not OCI images: no layers or registry protocol
 - an image download blocks that node's reconcile loop until it finishes (2-minute cap)
-- networking: loopback-only or host net; services are TCP only, no pod overlay (M6), service ports are not removed until the agent restarts
+- networking: loopback-only or host net; services are TCP only, no pod overlay (after 1.0), service ports are not removed until the agent restarts
 - `net: host` jails share the node's network: the port isolation you would get from network namespaces is not there
-- probes are exec on the node only (no in-jail exec, no readiness gating)
+- probes and ready checks run on the node, not inside the jail
+- CPU is not scheduled; `mem` is the only resource request
+- `runtime: spore` is a spike: jobs and workers only, about 5 s per guest with a distro kernel
 - rolling replace is per node: across nodes, updates run in parallel
 
 ## Next

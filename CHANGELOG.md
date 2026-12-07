@@ -1,5 +1,20 @@
 # Changelog
 
+## v1.0.0 (2026-12-07)
+
+M20: 1.0.
+
+- The CLI, the pod spec, the HTTP API (`/v1/...`, `/_health`, `/metrics`) and
+  the exit codes are frozen: later 1.x releases add, they do not rename or
+  remove.
+- CI (`.github/workflows/ci.yml`): pinned machin v0.150.0 and cell v1.0.0,
+  build, the cli-spec-conformance gate, and the test suites.
+- Benchmark re-run on a throwaway VM against k3s v1.37.3 (README, "1.0
+  numbers"): 100 pods Running in about 2.7 s in cluster mode, where k3s had none
+  Running after 60 s. `bench.sh` now measures cluster mode.
+- ROADMAP: the spore sub-roadmap S0 is done; S1–S6, WireGuard and HA come
+  after 1.0.
+
 ## v0.17.0 (2026-12-07)
 
 M19: the spore spike (sub-roadmap S0).

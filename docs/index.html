@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>colony — a lightweight orchestrator whose pods are cell jails</title>
-<meta name="description" content="colony keeps processes running across a few machines: replicas, restarts, probes, rolling updates and services. Every pod is a cell jail. One machin binary. v0.1.0, early.">
+<meta name="description" content="colony keeps processes running across a few machines: replicas, restarts, probes, rolling updates and services. Every pod is a cell jail. One machin binary. v1.0.0, no security review.">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta property="og:type" content="website">
 <meta property="og:title" content="colony — every pod is a cell jail">
-<meta property="og:description" content="A lightweight, k8s-shaped orchestrator in machin. Local or cluster mode, probes, rolling updates, services. v0.1.0, early.">
+<meta property="og:description" content="A lightweight, k8s-shaped orchestrator in machin. Local or cluster mode, probes, readiness, rolling updates, services, secrets, jobs, TLS. v1.0.0.">
 <meta property="og:url" content="https://javimosch.github.io/colony/">
 <meta property="og:image" content="https://javimosch.github.io/colony/og.png">
 <meta name="twitter:card" content="summary_large_image">
@@ -50,12 +50,12 @@ footer{margin:60px 0 40px;color:var(--muted);font-size:14px;border-top:1px solid
 <div>
 <h1>Every pod is a cell jail.</h1>
 <p>colony keeps processes running on a few machines: replicas, restarts, health probes, rolling updates and services. It is shaped like Kubernetes, but small enough to read in an afternoon.</p>
-<a class="btn primary" href="https://github.com/javimosch/colony/releases/tag/v0.1.0">Download v0.1.0</a>
+<a class="btn primary" href="https://github.com/javimosch/colony/releases/tag/v1.0.0">Download v1.0.0</a>
 <a class="btn" href="https://github.com/javimosch/colony">Source (MIT)</a>
 </div>
 </section>
 
-<div class="warn"><b>Early release (v0.1.0).</b> Not Kubernetes-compatible, no security review, no HA control plane, no TLS of its own. Linux x86-64 only. Read the <a href="#limits">limits</a> before you trust it with anything.</div>
+<div class="warn"><b>v1.0.0: a stable interface, not a security claim.</b> Not Kubernetes-compatible, no security review, no HA control plane. Linux x86-64 only. Read the <a href="#limits">limits</a> before you trust it with anything.</div>
 
 <div class="term"><div class="bar"><i></i><i></i><i></i></div><pre><span class="c"># control plane, then one agent per node (same COLONY_TOKEN everywhere)</span>
 colony server --host 0.0.0.0 --port 7470
@@ -75,32 +75,36 @@ colony rollout web
 <div class="card"><div class="m">M0 · LOCAL</div><h3>Reconcile loop</h3><p>Desired state is a folder of JSON specs. The agent starts each instance as a detached <a href="https://github.com/javimosch/cell">cell</a> jail and restarts crashes with backoff from 100 ms up to 10 s.</p></div>
 <div class="card"><div class="m">M1 · CLUSTER</div><h3>Server and nodes</h3><p>A token-protected HTTP control plane. One scheduler goroutine puts each instance on the least-loaded live node, and moves it after 10 s of silence from that node.</p></div>
 <div class="card"><div class="m">M2 · LIFECYCLE</div><h3>Probes and rollouts</h3><p>Exec liveness probes restart unhealthy instances. A spec change rolls through one instance at a time per node, and <code>colony rollout</code> tells you when it is done.</p></div>
-<div class="card"><div class="m">M3 · SERVICES</div><h3>One port, all replicas</h3><p><code>expose</code> opens the port on every node and spreads TCP connections round-robin over the Running instances on all nodes.</p></div>
+<div class="card"><div class="m">M3 · SERVICES</div><h3>One port, all replicas</h3><p><code>expose</code> opens the port on every node and spreads TCP connections round-robin over the ready instances on all nodes.</p></div>
+<div class="card"><div class="m">M4–M8</div><h3>Images, secrets, jobs, resources</h3><p>App tarballs by sha256, a token-protected daemon, secrets that never reach argv, run-to-completion jobs with <code>every_s</code>, and memory-aware placement with <code>Pending</code> reasons.</p></div>
+<div class="card"><div class="m">M9–M13</div><h3>Placement and operations</h3><p>Node labels and spreading, cordon and drain, readiness that gates traffic and rollouts, <code>COLONY_SVC_*</code> discovery, and a cluster event log.</p></div>
+<div class="card"><div class="m">M14–M19</div><h3>Run it for real</h3><p>Remote logs, Prometheus metrics, native TLS with per-node join tokens, export/import with a restore drill, self-update, and a spore KVM spike for jobs.</p></div>
 </div>
 
-<h2 id="numbers">First numbers</h2>
+<h2 id="numbers">1.0 numbers</h2>
 <table>
-<tr><th></th><th>colony M0</th><th>k3s (default install)</th></tr>
-<tr><td>50 pods → Running</td><td><b>0.15 s</b></td><td>27.3 s</td></tr>
-<tr><td>100 pods → Running</td><td><b>0.44 s</b></td><td>failed: API server stopped answering, 39 MB free</td></tr>
-<tr><td>node ready</td><td>instant (no server)</td><td>12.0 s</td></tr>
-<tr><td>idle memory</td><td><b>0.9 MB</b> agent · 3.6 MB server</td><td>784 MB k3s-server + 125 MB containerd</td></tr>
+<tr><th></th><th>colony v1.0 (server + node)</th><th>k3s v1.37.3 (default install)</th></tr>
+<tr><td>50 pods → Running</td><td><b>2.1–2.2 s</b></td><td>45.7 s</td></tr>
+<tr><td>100 pods → Running</td><td><b>2.6–2.8 s</b></td><td>none Running after 60 s; 42 MB of memory left</td></tr>
+<tr><td>node ready</td><td>first heartbeat (1 s)</td><td>22.4 s after the install started</td></tr>
+<tr><td>memory with 100 pods</td><td><b>5.1 MB</b> server · 3.5 MB node</td><td>656–770 MB k3s-server + 122–219 MB containerd</td></tr>
 </table>
-<p class="note">Throwaway Debian 12 VM, 2 vCPU, 2 GB RAM; each pod is a <code>sleep</code>; k3s had its image pulled beforehand. A single run, measured on M0. This is not a like-for-like comparison: colony has no images, overlay network or HA, which is where k3s spends its time and memory. Read it as the floor colony starts from.</p>
+<p class="note">Throwaway Debian 12 VM, 2 vCPU, 2 GB RAM, destroyed afterwards; each pod is a <code>sleep</code>; k3s had its image pulled beforehand. Two runs for colony, one for k3s. colony's time is mostly heartbeat latency. Not like-for-like: colony has no OCI images, overlay network or HA, which is where k3s spends its time and memory.</p>
 
 <h2 id="limits">Limits, plainly</h2>
 <ul class="lim">
 <li>Not Kubernetes: no kubectl, YAML, Helm or CRDs. Pod specs are small JSON files.</li>
-<li>One control-plane server: no HA and no TLS. Run it on a private network or behind a TLS proxy.</li>
+<li>One control-plane server: no HA. TLS is native, but the node log API is plain HTTP: keep nodes on a private network.</li>
 <li>No fencing: a node cut off from the server keeps its jails running, so an instance can briefly run twice.</li>
-<li>Pods run the host's binaries plus the paths you <code>bind</code>. No images until M4.</li>
-<li>Services are TCP and need <code>net: host</code>. There is no pod-to-pod network until M6.</li>
-<li>Probes run on the node, outside the jail. Rolling updates are per node.</li>
+<li>Images are app tarballs run with the host's <code>/usr</code>, not OCI images.</li>
+<li>Services are TCP and need <code>net: host</code>. There is no pod-to-pod network yet.</li>
+<li>Probes run on the node, outside the jail. Rolling updates are per node. CPU is not scheduled.</li>
+<li>VM pods (<code>runtime: spore</code>) are a spike: jobs and workers only, about 5 s per guest.</li>
 <li>No security review. cell is the isolation layer, so read its <a href="https://javimosch.github.io/cell/">security model</a>.</li>
 </ul>
 
 <h2>Roadmap</h2>
-<p>M4 images (rootfs per pod) · M5 VM pods via <a href="https://github.com/javimosch/spore">spore</a> · M6 WireGuard mesh between nodes. Details are in <a href="https://github.com/javimosch/colony/blob/master/ROADMAP.md">ROADMAP.md</a>, and the targets in <a href="https://github.com/javimosch/colony/blob/master/NORTH-STAR.md">NORTH-STAR.md</a>.</p>
+<p>After 1.0: OCI images as <a href="https://github.com/javimosch/spore">spore</a> guests and <code>colony convert</code> for small Kubernetes/Helm setups (sub-roadmap S1–S6), a WireGuard mesh between nodes, an HA control plane. Details are in <a href="https://github.com/javimosch/colony/blob/master/ROADMAP.md">ROADMAP.md</a>, and the targets in <a href="https://github.com/javimosch/colony/blob/master/NORTH-STAR.md">NORTH-STAR.md</a>.</p>
 
 <footer>colony is written in <a href="https://github.com/javimosch/machin">machin</a> and runs pods in <a href="https://github.com/javimosch/cell">cell</a>. MIT license. This page loads no external resources.</footer>
 </div>

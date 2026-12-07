@@ -29,7 +29,8 @@
     "readiness": "ready: [cmd] gates traffic and rolling updates (instance stays Running, ready:false); probe: [cmd] is liveness and restarts",
     "discovery": "pods get COLONY_SVC_<NAME>=host:port for services known at start (no DNS; refreshed only on restart)",
     "metrics": "GET /metrics on the server, Prometheus text, bearer token required",
-    "runtime": "cell (default, a 4 ms jail on the host kernel) or spore (spike: a KVM guest with its own kernel; jobs and workers only, ~5 s boot with a distro kernel)"
+    "runtime": "cell (default, a 4 ms jail on the host kernel) or spore (spike: a KVM guest with its own kernel; jobs and workers only, ~5 s boot with a distro kernel)",
+    "stability": "1.x keeps the CLI, pod spec fields, /v1 HTTP API, /_health, /metrics and exit codes; new releases add, they do not rename or remove"
   },
   "commands": {
     "apply -f FILE": "declare or update a pod",

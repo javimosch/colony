@@ -27,7 +27,7 @@ breaks a MUST does not ship.
 | M17 | v0.15.0 | state | `export` / `import`, durable writes (fsync), restore drill test | done |
 | M18 | v0.16.0 | feedback + update specs | `feedback`, `update` (verified self-update from GitHub releases) | done |
 | M19 | v0.17.0 | OCI VM pods (spike) | `runtime: spore` + `image: nginx:1.25`: run an OCI image as a spore KVM guest (see sub-roadmap below) | spike done: jobs/workers go, services no-go (docs/spore-spike.md) |
-| M20 | v1.0.0 | 1.0 | conformance gate in CI-style test, k3s re-benchmark on a throwaway VM, docs freeze | |
+| M20 | v1.0.0 | 1.0 | conformance gate in CI-style test, k3s re-benchmark on a throwaway VM, docs freeze | done |
 
 ## Sub-roadmap: Docker-style pods and chart conversion (spore)
 
@@ -40,7 +40,7 @@ everything dropped. M19 is the spike; S1–S6 grow it.
 
 | # | Scope | Notes |
 |---|-------|-------|
-| S0 | spike: check spore's current code and its limits (vCPU, disk, NIC, reach list) | a go/no-go note in docs/; spore is early and has no hostile-guest review | done: [docs/spore-spike.md](docs/spore-spike.md) |
+| S0 | spike: check spore's current code and its limits (vCPU, disk, NIC, reach list) | **done** (v0.17.0): [docs/spore-spike.md](docs/spore-spike.md), go for jobs/workers, no-go for services |
 | S1 | OCI pull: manifest and layers from a registry, flattened into a raw/ext4 disk cached by digest | like M4 images, no Docker daemon |
 | S2 | guest init: env and secrets, entrypoint/cmd, exit code reported back (jobs) | tiny static init in the guest |
 | S3 | guest kernel: one shared minimal bzImage, shipped or downloaded and verified | |
