@@ -66,7 +66,7 @@ func schedule() (r) {
 	capm := make(map[string]int)
 	live := []NodeStatus{}
 	for _, n := range load_nodes() {
-		if node_live(n, now) {
+		if node_live(n, now) && file_size(sdir()+"/cordon/"+n.name) < 0 {
 			live = append(live, n)
 			load[n.name] = 0
 			used[n.name] = 0
@@ -88,7 +88,7 @@ func schedule() (r) {
 			continue
 		}
 		if len(live) == 0 {
-			sched_reason(a.inst, "no Ready node")
+			sched_reason(a.inst, "no Ready, schedulable node")
 			continue
 		}
 		need := mem_bytes(a.pod.mem)
@@ -200,7 +200,7 @@ func node_view() (r) {
 			out = out + ","
 		}
 		first = false
-		out = out + "{\"name\":" + json_quote(n.name) + ",\"state\":\"" + st + "\",\"instances\":" + str(len(n.instances)) + ",\"mem_capacity\":" + str(n.mem_capacity) + ",\"labels\":" + json(n.labels) + ",\"last_seen_ms\":" + str(now-n.at) + "}"
+		out = out + "{\"name\":" + json_quote(n.name) + ",\"state\":\"" + st + "\",\"instances\":" + str(len(n.instances)) + ",\"mem_capacity\":" + str(n.mem_capacity) + ",\"labels\":" + json(n.labels) + ",\"cordoned\":" + str(file_size(sdir()+"/cordon/"+n.name) >= 0) + ",\"last_seen_ms\":" + str(now-n.at) + "}"
 	}
 	return out + "]"
 }
@@ -261,6 +261,35 @@ func handle(req) (r) {
 			return ok_json("{\"ok\":true,\"deleted\":" + json_quote(name) + "}")
 		}
 	}
+	if req.method == "POST" && index(req.path, "/v1/nodes/") == 0 {
+		rest := param(req.path, "/v1/nodes/")
+		i := index(rest, "/")
+		if i <= 0 {
+			return jerr("404 Not Found", "use /v1/nodes/NAME/cordon|uncordon|drain")
+		}
+		nm := substr(rest, 0, i)
+		act := substr(rest, i+1, len(rest))
+		if !valid_name(nm) {
+			return jerr("400 Bad Request", "bad node name")
+		}
+		if act == "cordon" || act == "drain" {
+			write_file(sdir()+"/cordon/"+nm, str(now_ms()))
+		} else if act == "uncordon" {
+			remove(sdir() + "/cordon/" + nm)
+		} else {
+			return jerr("404 Not Found", "unknown node action "+act)
+		}
+		moved := 0
+		if act == "drain" {
+			for _, f := range list_dir(sdir() + "/assign") {
+				if trim(read_file(sdir()+"/assign/"+f)) == nm {
+					remove(sdir() + "/assign/" + f)
+					moved = moved + 1
+				}
+			}
+		}
+		return ok_json("{\"ok\":true,\"node\":" + json_quote(nm) + ",\"action\":" + json_quote(act) + ",\"evicted\":" + str(moved) + "}")
+	}
 	if req.method == "GET" && req.path == "/v1/nodes" {
 		return ok_json(node_view())
 	}
@@ -307,6 +336,7 @@ func run_server(host, port) {
 	mkdir(sdir() + "/nodes")
 	mkdir(sdir() + "/assign")
 	mkdir(sdir() + "/reason")
+	mkdir(sdir() + "/cordon")
 	mkdir(sdir() + "/secrets")
 	system("chmod 700 " + shq(sdir()+"/secrets"))
 	harden(1048576, 10000)

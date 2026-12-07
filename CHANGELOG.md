@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.8.0 (2026-12-07)
+
+M10: maintenance.
+
+- `colony cordon|uncordon|drain NODE` (`POST /v1/nodes/NAME/ACTION`).
+- The scheduler skips cordoned nodes. A drain removes the node's assignments
+  so its instances are placed elsewhere. `nodes` shows `cordoned`.
+
 ## v0.7.0 (2026-12-07)
 
 M9: placement.
