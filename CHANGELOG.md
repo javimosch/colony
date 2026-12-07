@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.16.0 (2026-12-07)
+
+M18: the feedback and update specs.
+
+- `colony feedback MESSAGE [-kind] [-context]` (relay-only, never fails).
+- `colony update [--check|--force]`: hash-verified, smoke-tested, atomic swap
+  with `.bak`, lock against concurrent updates.
+- `colony install|uninstall [--prefix]`.
+- The test suite runs in parallel (about 6 s).
+
 ## v0.15.0 (2026-12-07)
 
 M17: backup and restore.

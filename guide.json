@@ -48,7 +48,9 @@
     "events [PREFIX]": "last 200 cluster events (JSON array), optionally filtered by object prefix; the first thing to read when something is Pending or flapping",
     "logs INSTANCE [--tail N]": "instance log; local file, or through the server and the node's API when COLONY_SERVER is set",
     "token create|revoke NODE | token list": "per-node join tokens: valid only for that node's heartbeat",
-    "export [--with-secrets] | import -f FILE": "back up / restore the server's desired state; import validates everything before writing"
+    "export [--with-secrets] | import -f FILE": "back up / restore the server's desired state; import validates everything before writing",
+    "feedback MESSAGE [-kind bug|idea|praise|note] [-context TEXT]": "send feedback to the relay; never fails",
+    "update [--check] [--force] | install [--prefix] | uninstall [--prefix]": "self-update from GitHub releases (exit 5 = update available with --check); install copies the binary to ~/.local/bin"
   },
   "examples": [
     {

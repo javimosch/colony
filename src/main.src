@@ -120,6 +120,10 @@ func help_json() (r) {
 		"\"token\":{\"args\":[\"create|revoke|list\",\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"export\":{\"args\":[],\"flags\":[\"--with-secrets\"],\"auth\":true}," +
 		"\"import\":{\"args\":[],\"flags\":[\"-f <file>\"],\"auth\":true}," +
+		"\"feedback\":{\"args\":[\"message\"],\"flags\":[\"-kind bug|idea|praise|note\",\"-context <text>\"],\"auth\":false}," +
+		"\"update\":{\"args\":[],\"flags\":[\"--check\",\"--force\"],\"auth\":false}," +
+		"\"install\":{\"args\":[],\"flags\":[\"--prefix <dir>\"],\"auth\":false}," +
+		"\"uninstall\":{\"args\":[],\"flags\":[\"--prefix <dir>\"],\"auth\":false}," +
 		"\"nodes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\"],\"auth\":false}," +
 		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\",\"--tls-cert <pem>\",\"--tls-key <pem>\"],\"auth\":true}," +
@@ -128,8 +132,8 @@ func help_json() (r) {
 		"\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
 		"\"help-json\":{\"args\":[],\"flags\":[],\"auth\":false}," +
 		"\"version\":{\"args\":[],\"flags\":[\"--json\"],\"auth\":false}}," +
-		"\"exit_codes\":{\"0\":\"success\",\"80\":\"invalid arguments\",\"82\":\"missing value\",\"85\":\"invalid value or spec\",\"90\":\"not authenticated (COLONY_TOKEN)\",\"92\":\"not found\",\"100\":\"server unreachable (retry)\",\"105\":\"server error\",\"110\":\"internal\",\"3\":\"daemon status: not running (cli-daemon-spec)\"}," +
-		"\"env\":[\"COLONY_HOME\",\"COLONY_SERVER\",\"COLONY_TOKEN\",\"COLONY_NODE_TIMEOUT_MS\",\"COLONY_PORT_BASE\",\"COLONY_HOST\",\"COLONY_PORT\"]," +
+		"\"exit_codes\":{\"0\":\"success\",\"80\":\"invalid arguments\",\"82\":\"missing value\",\"85\":\"invalid value or spec\",\"90\":\"not authenticated (COLONY_TOKEN)\",\"92\":\"not found\",\"100\":\"server unreachable (retry)\",\"105\":\"server error\",\"110\":\"internal\",\"3\":\"daemon status: not running (cli-daemon-spec)\",\"5\":\"update --check: update available\"}," +
+		"\"env\":[\"COLONY_HOME\",\"COLONY_SERVER\",\"COLONY_TOKEN\",\"COLONY_NODE_TIMEOUT_MS\",\"COLONY_PORT_BASE\",\"COLONY_HOST\",\"COLONY_PORT\",\"COLONY_UPDATE_URL\",\"FEEDBACK_RELAY\"]," +
 		"\"see_also\":\"colony guide\"}"
 }
 
@@ -336,6 +340,14 @@ func main() {
 			die(82, "missing_file", "import needs -f FILE (from colony export)", "colony import -f backup.json")
 		}
 		println(api("POST", "/v1/import", read_file(f)))
+	} else if c == "feedback" {
+		cmd_feedback(a)
+	} else if c == "update" {
+		cmd_update(a)
+	} else if c == "install" {
+		cmd_install(a)
+	} else if c == "uninstall" {
+		cmd_uninstall(a)
 	} else if c == "nodes" {
 		if !remote {
 			die(90, "no_server", "nodes needs a cluster", "export COLONY_SERVER=http://HOST:7470")

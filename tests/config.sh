@@ -9,12 +9,12 @@ export COLONY_HOME=$T/l; unset COLONY_SERVER
 POD='{"name":"cfg","cmd":["sh","-c","echo \"mode=$MODE pw=$DB_PW\"; exec sleep 300 # colony-ctest-'$$'"],"env":["MODE=prod"],"secrets":["DB_PW=db-pass"]}'
 echo "$POD" > $T/p.json; $C apply -f $T/p.json >/dev/null
 $C agent --interval 100 2>/dev/null & PIDS="$PIDS $!"
-sleep 0.8
+i=0; until $C get | grep -q '"reason":"secret not found: db-pass"' || [ $i -gt 40 ]; do sleep 0.1; i=$((i+1)); done
 $C get | grep -q '"reason":"secret not found: db-pass"' && ok "missing secret -> Pending reason" || ko "missing secret: $($C get)"
 printf 's3cr3t-one' | $C secret set db-pass >/dev/null
-sleep 0.8
+i=0; until grep -q "pw=s3cr3t-one" $T/l/logs/cfg-0.log 2>/dev/null || [ $i -gt 40 ]; do sleep 0.1; i=$((i+1)); done
 grep -q "mode=prod pw=s3cr3t-one" $T/l/logs/cfg-0.log && ok "env and secret reach the jail" || ko "jail env: $(cat $T/l/logs/cfg-0.log)"
-ps -eo args | grep -q "[s]3cr3t-one" && ko "secret visible in ps" || ok "secret not on any command line"
+ps -eo args | grep -q "[s]3cr3t-one" && { ko "secret visible in ps"; ps -eo pid,args | grep "[s]3cr3t-one"; } || ok "secret not on any command line"
 $C get | grep -q "s3cr3t" && ko "secret in get" || ok "secret not in get"
 $C secret list | grep -q '"db-pass"' && ok "secret list shows names" || ko "secret list"
 [ "$(stat -c %a $T/l/secrets/db-pass)" = "600" ] && ok "secret file mode 0600" || ko "secret mode"

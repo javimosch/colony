@@ -1,0 +1,151 @@
+// cli-feedback-spec (relay-only variant) and cli-update-spec (update, install, uninstall)
+
+func clamp(s, n) (r) {
+	if len(s) > n {
+		return substr(s, 0, n)
+	}
+	return s
+}
+
+func cmd_feedback(a) {
+	if len(a) < 3 || trim(a[2]) == "" || index(a[2], "-") == 0 {
+		die(80, "invalid_arguments", "feedback needs a message", "colony feedback \"what happened\" -kind bug")
+	}
+	kind := flag(a, "-kind", "note")
+	ctx := flag(a, "-context", "")
+	who := env("USER")
+	if who == "" {
+		who = "agent"
+	}
+	id := to_hex(rand_bytes(16))
+	body := "{\"id\":" + json_quote(id) + ",\"app\":\"colony\",\"version\":" + json_quote(colony_version()) + ",\"kind\":" + json_quote(clamp(kind, 24)) + ",\"message\":" + json_quote(clamp(a[2], 8000)) + ",\"context\":" + json_quote(clamp(ctx, 8000)) + ",\"reporter\":" + json_quote(clamp(who, 64)) + "}"
+	relay := env("FEEDBACK_RELAY")
+	if relay == "" {
+		relay = "https://feedback.intrane.fr"
+	}
+	relayed := 0
+	if relay != "off" {
+		st, _, err := http_request("POST", relay+"/v1/feedback", []string{"Content-Type: application/json"}, body)
+		if err == "" && st >= 200 && st < 300 {
+			relayed = 1
+		} else {
+			eprintln("[feedback] relay write failed (" + str(st) + " " + err + ")")
+		}
+	}
+	println("{\"ok\":true,\"data\":{\"id\":" + json_quote(id) + ",\"stored\":0,\"relayed\":" + str(relayed) + "}}")
+}
+
+func sha12(path) (r) {
+	code, out, _ := exec("sha256sum " + shq(path))
+	if code != 0 || len(out) < 64 {
+		return ""
+	}
+	return substr(out, 0, 12)
+}
+
+// releases: <base>/SHA256SUMS.txt + <base>/colony-linux-amd64
+func update_base() (r) {
+	b := env("COLONY_UPDATE_URL")
+	if b == "" {
+		b = "https://github.com/javimosch/colony/releases/latest/download"
+	}
+	return b
+}
+
+func cmd_update(a) {
+	exe := self_exe()
+	local := sha12(exe)
+	st, sums, err := http_request("GET", update_base()+"/SHA256SUMS.txt", []string{}, "")
+	if err != "" || st != 200 {
+		die(100, "update_check_failed", "cannot fetch "+update_base()+"/SHA256SUMS.txt", "set COLONY_UPDATE_URL or retry")
+	}
+	full := ""
+	for _, l := range split(sums, "\n") {
+		if has_suffix(trim(l), "colony-linux-amd64") {
+			full = substr(l, 0, 64)
+		}
+	}
+	if len(full) != 64 {
+		die(100, "update_check_failed", "no colony-linux-amd64 entry in SHA256SUMS.txt", "")
+	}
+	remote := substr(full, 0, 12)
+	if has_arg(a, "--check") {
+		println("{\"ok\":true,\"current\":" + json_quote(local) + ",\"latest\":" + json_quote(remote) + ",\"update_available\":" + str(local != remote) + "}")
+		if local != remote {
+			exit(5)
+		}
+		exit(0)
+	}
+	if local == remote && !has_arg(a, "--force") {
+		println("{\"ok\":true,\"updated\":false,\"version\":" + json_quote(local) + "}")
+		exit(0)
+	}
+	lock := exe + ".update-lock"
+	if system("mkdir "+shq(lock)+" 2>/dev/null") != 0 {
+		die(100, "update_locked", "another update is running (lock "+lock+")", "")
+	}
+	tmp := exe + ".new"
+	eprintln("[update] downloading " + remote)
+	if system("curl -fsSL --max-time 120 -o "+shq(tmp)+" "+shq(update_base()+"/colony-linux-amd64")) != 0 {
+		system("rmdir " + shq(lock))
+		die(100, "download_failed", "download failed", "")
+	}
+	code, out, _ := exec("sha256sum " + shq(tmp))
+	if code != 0 || substr(out, 0, 64) != full {
+		remove(tmp)
+		system("rmdir " + shq(lock))
+		die(100, "verify_failed", "downloaded file does not match SHA256SUMS.txt", "")
+	}
+	system("chmod 755 " + shq(tmp))
+	vc, vo, _ := exec(shq(tmp) + " version --json")
+	if vc != 0 || !json_valid(vo) {
+		remove(tmp)
+		system("rmdir " + shq(lock))
+		die(100, "smoke_test_failed", "the new binary did not answer `version --json`", "")
+	}
+	if system("mv -f "+shq(exe)+" "+shq(exe+".bak")) != 0 {
+		remove(tmp)
+		system("rmdir " + shq(lock))
+		die(100, "swap_failed", "cannot move the current binary aside", "")
+	}
+	if system("mv -f "+shq(tmp)+" "+shq(exe)) != 0 {
+		system("mv -f " + shq(exe+".bak") + " " + shq(exe))
+		system("rmdir " + shq(lock))
+		die(100, "swap_failed", "swap failed; previous binary restored", "")
+	}
+	system("rmdir " + shq(lock))
+	println("{\"ok\":true,\"updated\":true,\"from\":" + json_quote(local) + ",\"to\":" + json_quote(remote) + ",\"backup\":" + json_quote(exe+".bak") + "}")
+}
+
+func install_prefix(a) (r) {
+	d := home_dir() + "/.local/bin"
+	return flag(a, "--prefix", d)
+}
+
+func home_dir() (r) {
+	return env("HOME")
+}
+
+func cmd_install(a) {
+	p := install_prefix(a)
+	if system("mkdir -p "+shq(p)+" 2>/dev/null && test -w "+shq(p)) != 0 {
+		die(90, "permission_denied", "cannot write to "+p, "colony install --prefix ~/.local/bin")
+	}
+	dst := p + "/colony"
+	if system("cp -f "+shq(self_exe())+" "+shq(dst+".tmp")+" && chmod 755 "+shq(dst+".tmp")+" && mv -f "+shq(dst+".tmp")+" "+shq(dst)) != 0 {
+		die(90, "permission_denied", "cannot install to "+dst, "")
+	}
+	println("{\"ok\":true,\"installed\":" + json_quote(dst) + "}")
+}
+
+func cmd_uninstall(a) {
+	dst := install_prefix(a) + "/colony"
+	if file_size(dst) < 0 {
+		println("{\"ok\":true,\"removed\":false,\"path\":" + json_quote(dst) + "}")
+		exit(0)
+	}
+	if remove(dst) != 0 {
+		die(90, "permission_denied", "cannot remove "+dst, "")
+	}
+	println("{\"ok\":true,\"removed\":true,\"path\":" + json_quote(dst) + "}")
+}

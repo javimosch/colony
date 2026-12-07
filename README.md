@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.15.0 (M0–M17).** Not
+**Status: v0.16.0 (M0–M18).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,22 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## Feedback, update, install (M18)
+
+```sh
+colony feedback "rollout stuck on n2" -kind bug -context "drain during rollout"
+colony update --check      # exit 5 when a newer release exists
+colony update              # verify sha256, smoke-test `version --json`, swap, keep colony.bak
+colony install [--prefix DIR]    # copy this binary to ~/.local/bin/colony
+colony uninstall [--prefix DIR]
+```
+
+`feedback` follows the relay-only variant of cli-feedback-spec. It posts to
+`FEEDBACK_RELAY` (default https://feedback.intrane.fr; `off` disables it) and
+never fails the caller. `update` follows cli-update-spec against GitHub
+releases (`COLONY_UPDATE_URL` overrides the base). The version it compares is
+the binary's `sha256[:12]`, not the semver. It has no passive nudge.
 
 ## Backup and restore (M17)
 
