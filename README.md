@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.svg" width="112" alt="colony: seven cells in a honeycomb"></p>
+
 # colony
 
 A lightweight, k8s-shaped orchestrator in [machin](https://github.com/javimosch/machin)
@@ -6,7 +8,7 @@ instead of containerd containers. A colony of cells. [spore](https://github.com/
 VM pods come later as a second runtime class.
 
 **Status: v0.1.0, the first release (M0–M3): one machine or a small cluster.** Not
-Kubernetes-compatible, no security claim. See [VISION](VISION.md),
+Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
 ## Cluster mode (M1)

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="colony">
+<rect width="128" height="128" rx="26" fill="#0b1f1c"/>
+<circle cx="64" cy="40" r="25" fill="#0d2b26" stroke="#bef264" stroke-width="8"/>
+<circle cx="38" cy="85" r="25" fill="#0d2b26" stroke="#5eead4" stroke-width="8"/>
+<circle cx="90" cy="85" r="25" fill="#0d2b26" stroke="#5eead4" stroke-width="8"/>
+<circle cx="64" cy="40" r="9" fill="#bef264"/>
+<circle cx="38" cy="85" r="9" fill="#5eead4"/>
+<circle cx="90" cy="85" r="9" fill="#5eead4"/>
+</svg>
