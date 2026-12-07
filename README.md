@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.8.0 (M0–M10).** Not
+**Status: v0.9.0 (M0–M11).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,15 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## Readiness (M11)
+
+`"ready":["curl","-sf","http://127.0.0.1:$PORT/ready"]` runs on the node every
+`probe_every_ms` (wrap it in `sh -c` to expand `$PORT`; colony sets it). Until it
+exits 0, an instance is `Running` with `ready: false`. Services do not send it
+traffic, and a rolling update does not replace the next instance. Liveness
+(`probe`) restarts; readiness only gates. Pods without `ready` are ready once
+they start.
 
 ## Maintenance (M10)
 

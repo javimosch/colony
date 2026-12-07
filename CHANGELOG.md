@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.9.0 (2026-12-07)
+
+M11: readiness.
+
+- Pod `ready` check; `get` shows `ready`.
+- Services route only to ready instances; rolling updates wait for the new
+  instance to be ready before replacing the next.
+- Probes and ready checks see `PORT`.
+
 ## v0.8.0 (2026-12-07)
 
 M10: maintenance.

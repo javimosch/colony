@@ -18,7 +18,7 @@ breaks a MUST does not ship.
 | M8 | v0.6.0 | resources | memory requests, node capacity, fit-aware scheduling, `Pending` reasons | done |
 | M9 | v0.7.0 | placement | node labels, `node_selector`, spread replicas across nodes | done |
 | M10 | v0.8.0 | maintenance | `cordon`, `uncordon`, `drain` | done |
-| M11 | v0.9.0 | readiness | readiness probes; only Ready instances receive service traffic | |
+| M11 | v0.9.0 | readiness | readiness probes; only Ready instances receive service traffic | done |
 | M12 | v0.10.0 | discovery | every pod gets `COLONY_SVC_<NAME>=host:port` for each service | |
 | M13 | v0.11.0 | events | append-only event log (`colony events`): placements, restarts, probe failures | |
 | M14 | v0.12.0 | remote logs | `colony logs` from anywhere, fetched through the server from the node | |

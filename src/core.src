@@ -22,6 +22,7 @@ type Pod struct {
 	every_s int
 	node_selector []string
 	max_per_node int
+	ready []string
 }
 
 type Inst struct {
@@ -37,6 +38,7 @@ type Inst struct {
 	reason string
 	exit_code int
 	runs int
+	ready bool
 }
 
 type Svc struct {
@@ -233,6 +235,9 @@ func check_pod(raw) (r) {
 			return "node_selector entries are key=value ([a-z0-9-.] on both sides)"
 		}
 	}
+	if len(p.ready) > 0 && p.kind == "job" {
+		return "ready is for services, not jobs"
+	}
 	if p.max_per_node < 0 {
 		return "max_per_node must be >= 0 (0 = no limit)"
 	}
@@ -289,6 +294,11 @@ func read_int(path) (r) {
 
 func start(p, inst) (r) {
 	remove(runf(inst, "status"))
+	if len(p.ready) == 0 {
+		write_file(runf(inst, "ready"), "1")
+	} else {
+		remove(runf(inst, "ready"))
+	}
 	c := "cell run --quiet --no-audit --hostname " + inst + " --net " + shq(p.net) + " --status-file " + shq(runf(inst, "status"))
 	if p.mem != "" {
 		c = c + " --mem " + shq(p.mem)
@@ -349,6 +359,8 @@ func stop(inst) {
 	remove(runf(inst, "fails"))
 	remove(runf(inst, "runs"))
 	remove(runf(inst, "seen"))
+	remove(runf(inst, "ready"))
+	remove(runf(inst, "rlast"))
 }
 
 // lowest node port from 31000 not held by an instance on this node
@@ -376,7 +388,7 @@ func probe_failed(p, inst, now) (r) {
 		return false
 	}
 	write_file(runf(inst, "plast"), str(now))
-	c := "timeout 2"
+	c := "PORT=" + str(read_int(runf(inst, "port"))) + " timeout 2"
 	for _, x := range p.probe {
 		c = c + " " + shq(x)
 	}
@@ -431,7 +443,7 @@ func reconcile_list(want) (r) {
 	// pass, and only while every instance of that pod here is Running
 	busy := make(map[string]int)
 	for _, a := range want {
-		if !alive(read_int(runf(a.inst, "pid"))) {
+		if !alive(read_int(runf(a.inst, "pid"))) || file_size(runf(a.inst, "ready")) < 0 {
 			busy[a.pod.name] = 1
 		}
 	}
@@ -448,6 +460,18 @@ func reconcile_list(want) (r) {
 		p := a.pod
 		pid := read_int(runf(inst, "pid"))
 		if alive(pid) {
+			if len(p.ready) > 0 && now-read_int(runf(inst, "rlast")) >= p.probe_every_ms {
+				write_file(runf(inst, "rlast"), str(now))
+				c := "PORT=" + str(read_int(runf(inst, "port"))) + " timeout 2"
+				for _, x := range p.ready {
+					c = c + " " + shq(x)
+				}
+				if system(c+" >/dev/null 2>&1") == 0 {
+					write_file(runf(inst, "ready"), "1")
+				} else {
+					remove(runf(inst, "ready"))
+				}
+			}
 			if len(p.probe) > 0 && probe_failed(p, inst, now) {
 				system("kill -TERM " + str(pid) + " 2>/dev/null")
 				actions = actions + 1
@@ -515,7 +539,7 @@ func local_status(node) (r) {
 					st = "Failed"
 				}
 			}
-			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts")), gen: trim(read_file(runf(inst, "gen"))), port: read_int(runf(inst, "port")), reason: trim(read_file(runf(inst, "reason"))), exit_code: last_exit(inst), runs: read_int(runf(inst, "runs"))})
+			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts")), gen: trim(read_file(runf(inst, "gen"))), port: read_int(runf(inst, "port")), reason: trim(read_file(runf(inst, "reason"))), exit_code: last_exit(inst), runs: read_int(runf(inst, "runs")), ready: alive(pid) && file_size(runf(inst, "ready")) >= 0})
 		} else if contains(f, ".reason") {
 			inst := replace(f, ".reason", "")
 			if read_file(runf(inst, "pod")) == "" {
@@ -563,7 +587,7 @@ func services_of(pods, insts) (r) {
 		if p.expose > 0 {
 			b := []string{}
 			for _, i := range insts {
-				if i.pod == p.name && i.state == "Running" && i.port > 0 && i.addr != "" {
+				if i.pod == p.name && i.state == "Running" && i.ready && i.port > 0 && i.addr != "" {
 					b = append(b, i.addr+":"+str(i.port))
 				}
 			}

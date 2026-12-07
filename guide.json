@@ -25,7 +25,8 @@
     "placement": "the server puts each instance on a live node where its mem request fits (node capacity minus requests already placed), preferring the node with the fewest instances; a node silent for COLONY_NODE_TIMEOUT_MS (10 s) loses its instances",
     "reason": "why an instance is not running yet (for example an image error); shown by get",
     "secret": "a named value stored with mode 0600 (locally or on the server); a pod maps it to an env var with secrets: [\"ENV=name\"]; values never appear in argv or get, and changing one rolls the pods that use it",
-    "labels": "nodes declare --label k=v; pods pick nodes with node_selector [\"k=v\"] and limit density with max_per_node; replicas spread across nodes first"
+    "labels": "nodes declare --label k=v; pods pick nodes with node_selector [\"k=v\"] and limit density with max_per_node; replicas spread across nodes first",
+    "readiness": "ready: [cmd] gates traffic and rolling updates (instance stays Running, ready:false); probe: [cmd] is liveness and restarts"
   },
   "commands": {
     "apply -f FILE": "declare or update a pod",
