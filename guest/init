@@ -1,11 +1,33 @@
 #!/bin/sh
-# colony guest init: the pod command comes base64-encoded in colony.cmd= on the kernel cmdline
+# colony guest init. Kernel command line:
+#   colony.cmd=<base64 shell>  the pod command
+#   colony.rev=<port>          serve inbound TCP: keep connections open to the
+#                              node (192.0.2.1:9000, carried by spore), each piped
+#                              to 127.0.0.1:<port> in the guest
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 mount -t devtmpfs dev /dev 2>/dev/null
+mkdir -p /tmp /run && mount -t tmpfs tmp /tmp
+ip link set lo up
 for w in $(cat /proc/cmdline); do
-  case "$w" in colony.cmd=*) c=$(echo "${w#colony.cmd=}" | base64 -d) ;; esac
+  case "$w" in
+    colony.cmd=*) c=$(echo "${w#colony.cmd=}" | base64 -d) ;;
+    colony.rev=*) rev=${w#colony.rev=} ;;
+  esac
 done
+if [ -n "$rev" ]; then
+  i=0; while [ ! -e /sys/class/net/eth0 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+  echo "colony: net devices: $(ls /sys/class/net | tr '\n' ' ')"
+  ip link set eth0 up && ip addr add 10.77.0.2/24 dev eth0 && ip route add 192.0.2.0/24 via 10.77.0.1
+  for i in 1 2 3 4; do
+    ( hex=$(printf '%04X' "$rev")
+      while :; do
+        # dial out only while the server listens, so the pool holds live connections
+        grep -q ":$hex 00000000:0000 0A" /proc/net/tcp || { sleep 0.2; continue; }
+        nc 192.0.2.1 9000 -e nc 127.0.0.1 "$rev" 2>/dev/null || sleep 0.2
+      done ) &
+  done
+fi
 echo COLONY-START
 sh -c "$c"
 echo "COLONY-EXIT $?"

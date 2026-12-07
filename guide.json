@@ -74,6 +74,10 @@
     {
       "goal": "run a nightly-ish backup every hour",
       "do": "{\"name\":\"backup\",\"kind\":\"job\",\"cmd\":[\"./backup.sh\"],\"every_s\":3600}"
+    },
+    {
+      "goal": "run nginx in two KVM guests behind one port",
+      "do": "colony apply -f examples/nginx-spore.json  # build the initrd with guest/nginx-root.sh + guest/mkguest.sh"
     }
   ],
   "gotchas": [

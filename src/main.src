@@ -340,6 +340,11 @@ func main() {
 			die(82, "missing_file", "import needs -f FILE (from colony export)", "colony import -f backup.json")
 		}
 		println(api("POST", "/v1/import", read_file(f)))
+	} else if c == "vmrelay" {
+		if len(a) < 4 {
+			die(80, "invalid_arguments", "vmrelay FRONT_PORT BACK_PORT (internal: started by the spore runtime)", "")
+		}
+		run_vmrelay(parse_int(a[2]), parse_int(a[3]))
 	} else if c == "feedback" {
 		cmd_feedback(a)
 	} else if c == "update" {

@@ -44,7 +44,7 @@ everything dropped. M19 is the spike; S1–S6 grow it.
 | S1 | OCI pull: manifest and layers from a registry, flattened into a raw/ext4 disk cached by digest | like M4 images, no Docker daemon |
 | S2 | guest init: env and secrets, entrypoint/cmd, exit code reported back (jobs) | tiny static init in the guest |
 | S3 | guest kernel: one shared minimal bzImage, shipped or downloaded and verified | |
-| S4 | networking: virtio NIC ↔ `expose`, node port forwarded into the guest | |
+| S4 | networking: virtio NIC ↔ `expose`, node port forwarded into the guest | **workaround on master**: reverse relay (guest dials out, `colony vmrelay` pairs clients); native inbound in spore still wanted |
 | S5 | volumes: a second disk per pod (needs spore multi-disk) | enables a one-volume database |
 | S6 | `colony convert`: k8s YAML / `helm template` output → colony pods (`runtime: spore`), with a JSON report of dropped fields | Deployment, StatefulSet (1 volume), Job, CronJob→`every_s`, Service, ConfigMap/Secret, sidecars as extra processes in the VM |
 

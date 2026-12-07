@@ -44,20 +44,32 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
 
-## VM pods with spore (M19, spike)
-
-```json
-{"name":"vm","kind":"job","runtime":"spore","kernel":"/srv/vmlinuz","initrd":"/srv/colony-initrd.gz","mem":"256M","cmd":["sh","-c","uname -r"]}
-```
+## VM pods with spore (M19 spike; services: unreleased)
 
 `runtime: "spore"` runs the pod in its own KVM guest through
 [spore](https://github.com/javimosch/spore) (`COLONY_SPORE` names the binary).
-Build the initrd from a static busybox with `guest/mkguest.sh BUSYBOX OUT.gz`.
-This is a spike. It supports `cmd`, `env`, `mem`, `kind` and `every_s`, and
-refuses `expose`, `secrets`, `binds` and `image`. A guest took about 5 s to
-start with a stock Ubuntu kernel. The findings and the go/no-go are in
-[docs/spore-spike.md](docs/spore-spike.md): go for jobs and workers, no-go for
-services until spore accepts incoming connections.
+On master (not yet released) a VM pod can also be a service. This runs nginx in
+two KVM guests behind one colony service port
+([examples/nginx-spore.json](examples/nginx-spore.json)):
+
+```sh
+guest/nginx-root.sh nginx-core_1.18.0-6ubuntu14.24_amd64.deb /tmp/ngx-root   # binary + its libs + config
+guest/mkguest.sh /path/to/static/busybox /srv/colony/nginx-initrd.gz /tmp/ngx-root
+colony apply -f examples/nginx-spore.json
+```
+
+spore guests can only open connections, not accept them. colony gets around
+this with a **reverse relay**. The guest init keeps four connections open out to
+the node (through spore's `--tcp-allow`), each already piped to `guest_port`
+inside the VM. On the node, `colony vmrelay` pairs every client of the
+instance's port with one of those connections. Services, readiness checks and
+probes then work as for cell pods. On a laptop, two nginx VMs were ready about
+4 s after `apply` (`tests/spore-nginx.sh`). Limits: one request per pooled
+connection (nginx `keepalive_timeout 0`), at most four in flight per instance,
+TCP only. spore needs `--isolate off` for this, which leaves the spore process
+unconfined. `secrets`, `binds` and `image` are still refused for spore pods.
+Native inbound forwarding in spore (sub-roadmap S4) would replace the relay.
+Findings: [docs/spore-spike.md](docs/spore-spike.md).
 
 ## Feedback, update, install (M18)
 

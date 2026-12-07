@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+nginx in spore VMs, as a colony service.
+
+- `runtime: "spore"` accepts `expose` with `guest_port`. Inbound TCP goes
+  through a reverse relay (`colony vmrelay`, started next to each VM): the guest
+  keeps connections open to the node through `--tcp-allow`, and clients are
+  paired with them.
+- The guest init brings up eth0 and the connectors. The guest kernel gets
+  spore's virtio-mmio device line and `acpi=off pci=off`.
+- `guest/nginx-root.sh`, `examples/nginx-spore.json`, `tests/spore-nginx.sh`.
+
 ## v1.0.0 (2026-12-07)
 
 M20: 1.0.

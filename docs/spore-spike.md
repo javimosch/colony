@@ -44,3 +44,20 @@ s boot), S1 (OCI image as the root disk), then ask spore for inbound
 forwarding (S4) and a second disk (S5) before `colony convert` (S6) is worth
 building. spore has no security review and was not tested against a hostile
 guest: a VM pod is not a stronger boundary than a cell jail until it has been.
+
+## Update (unreleased): nginx as a VM service
+
+The services no-go is lifted with a workaround inside colony, without changing
+spore. The guest init keeps connections open out to the node through
+`--tcp-allow`, each piped to the server inside the guest. `colony vmrelay`
+pairs incoming clients with them. Two nginx 1.18 guests answer through a colony
+service port, about 4 s after `apply` (`tests/spore-nginx.sh`).
+
+- spore's devices are virtio-mmio. The guest kernel needs
+  `virtio_mmio.device=4K@0xd0001000:6` (network card) and `acpi=off pci=off`.
+  Without them there is no eth0. With them, a job VM boots in under 4 s instead
+  of about 5 s.
+- `--tcp-allow` requires `--isolate off`, so a VM service runs spore unconfined.
+  Native inbound in spore (S4) would remove both that and the relay.
+- the build/spore binary on this laptop predated `--isolate` and had to be
+  rebuilt from source.

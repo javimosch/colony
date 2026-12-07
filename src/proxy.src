@@ -99,3 +99,42 @@ func sync_services(svcs, host, started) {
 		}
 	}
 }
+
+// vmrelay: inbound TCP for spore guests, which can only dial out. The guest keeps
+// connections open to BACK (through spore's --tcp-allow), each already piped to
+// its server; a client on FRONT is paired with one pooled guest connection.
+func vm_pool_accept(back, pool) {
+	for {
+		g := accept(back)
+		if g >= 0 {
+			pool <- g
+		}
+	}
+}
+
+func vm_pair(c, g) {
+	fin := make(chan int)
+	go pump(c, g, fin)
+	go pump(g, c, fin)
+	got := <-fin
+	got = got + <-fin
+	close(g)
+	close(c)
+}
+
+func run_vmrelay(front, back) {
+	fs := listen_on("127.0.0.1", front)
+	bs := listen_on("127.0.0.1", back)
+	if fs < 0 || bs < 0 {
+		die(100, "bind_failed", "vmrelay cannot listen on 127.0.0.1:"+str(front)+" and :"+str(back), "")
+	}
+	pool := make(chan int)
+	go vm_pool_accept(bs, pool)
+	for {
+		c := accept(fs)
+		if c >= 0 {
+			g := <-pool
+			go vm_pair(c, g)
+		}
+	}
+}

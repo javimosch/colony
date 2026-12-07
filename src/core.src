@@ -26,6 +26,7 @@ type Pod struct {
 	runtime string
 	kernel string
 	initrd string
+	guest_port int
 }
 
 type Inst struct {
@@ -246,8 +247,11 @@ func check_pod(raw) (r) {
 		if p.kernel == "" || p.initrd == "" {
 			return "runtime spore needs kernel and initrd (host paths)"
 		}
-		if p.expose > 0 || len(p.secrets) > 0 || len(p.binds) > 0 || p.image != "" {
-			return "runtime spore (spike) supports cmd, env, mem, kind, every_s only: no expose, secrets, binds or image yet"
+		if len(p.secrets) > 0 || len(p.binds) > 0 || p.image != "" {
+			return "runtime spore (spike) supports cmd, env, mem, kind, every_s, expose and ready: no secrets, binds or image yet"
+		}
+		if p.expose > 0 && p.guest_port <= 0 {
+			return "runtime spore with expose needs guest_port: the port the server listens on inside the guest"
 		}
 	}
 	if len(p.ready) > 0 && p.kind == "job" {
@@ -381,6 +385,7 @@ func stop(inst) {
 	remove(runf(inst, "seen"))
 	remove(runf(inst, "ready"))
 	remove(runf(inst, "rlast"))
+	remove(runf(inst, "port2"))
 }
 
 // lowest node port from 31000 not held by an instance on this node
@@ -1013,7 +1018,26 @@ func start_spore(p, inst) (r) {
 	if bin == "" {
 		bin = "spore"
 	}
-	c := shq(bin) + " " + shq(p.kernel) + " --initrd " + shq(p.initrd) + " --cmdline " + shq("console=ttyS0 reboot=k panic=-1 quiet colony.cmd="+base64_encode(sc)) + " --ram-mib " + str(ram) + " --timeout-ms " + tmo + " --expect-file " + shq(runf(inst, "expect")) + " --report " + shq(runf(inst, "report"))
+	// spore's devices are virtio-mmio: the guest kernel is told where they are
+	cl := "console=ttyS0 reboot=k panic=-1 quiet acpi=off pci=off random.trust_cpu=on colony.cmd=" + base64_encode(sc)
+	port := read_int(runf(inst, "port"))
+	net := ""
+	back := 0
+	if port > 0 && p.guest_port > 0 {
+		// the guest dials 192.0.2.1:9000; spore carries it to the relay's pool port
+		back = free_port()
+		if back == port {
+			back = back + 1
+		}
+		write_file(runf(inst, "port2"), str(back))
+		cl = cl + " virtio_mmio.device=4K@0xd0001000:6 colony.rev=" + str(p.guest_port)
+		net = " --net on --isolate off --tcp-allow 192.0.2.1:9000=127.0.0.1:" + str(back)
+	}
+	c := shq(bin) + " " + shq(p.kernel) + " --initrd " + shq(p.initrd) + " --cmdline " + shq(cl) + " --ram-mib " + str(ram) + " --timeout-ms " + tmo + net + " --expect-file " + shq(runf(inst, "expect")) + " --report " + shq(runf(inst, "report"))
+	if back > 0 {
+		// one process to track: a shell that runs the relay and spore and stops both
+		c = "sh -c " + shq(shq(self_exe())+" vmrelay "+str(port)+" "+str(back)+" & r=$!; "+c+" & s=$!; trap 'kill $s $r 2>/dev/null' TERM; wait $s; kill $r 2>/dev/null")
+	}
 	log := home() + "/logs/" + inst + ".log"
 	code, out, _ := exec(c + " >>" + shq(log) + " 2>&1 </dev/null & echo $!")
 	if code != 0 {
