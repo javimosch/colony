@@ -13,6 +13,8 @@ type Pod struct {
 	probe_fails int
 	expose int
 	binds []string
+	image string
+	image_sha256 string
 }
 
 type Inst struct {
@@ -25,6 +27,7 @@ type Inst struct {
 	gen string
 	addr string
 	port int
+	reason string
 }
 
 type Svc struct {
@@ -73,11 +76,30 @@ func ensure_dirs() {
 	mkdir(home() + "/run")
 	mkdir(home() + "/logs")
 	mkdir(home() + "/svc")
+	mkdir(home() + "/images")
+}
+
+// cli-output-spec: typed errors on stderr, exit code == error.code.
+// 80-89 input · 90-99 precondition · 100-109 external · 110-119 internal
+func err_body(code, typ, msg, suggestion) (r) {
+	rec := "false"
+	if code >= 100 && code < 110 {
+		rec = "true"
+	}
+	sug := "[]"
+	if suggestion != "" {
+		sug = "[" + json_quote(suggestion) + "]"
+	}
+	return "{\"ok\":false,\"error\":{\"code\":" + str(code) + ",\"type\":" + json_quote(typ) + ",\"message\":" + json_quote(msg) + ",\"recoverable\":" + rec + ",\"suggestions\":" + sug + "}}"
+}
+
+func die(code, typ, msg, suggestion) {
+	eprintln(err_body(code, typ, msg, suggestion))
+	exit(code)
 }
 
 func fail(msg) {
-	eprintln("{\"error\":" + json_quote(msg) + "}")
-	exit(1)
+	die(85, "invalid_value", msg, "colony help-json")
 }
 
 func shq(s) (r) {
@@ -118,7 +140,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds))))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256)))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -148,6 +170,15 @@ func check_pod(raw) (r) {
 	for _, b := range p.binds {
 		if index(b, ":") <= 0 || index(b, "/") != 0 {
 			return "binds entries are /host/path:/jail/path[:ro|rw]"
+		}
+	}
+	if p.image != "" {
+		web := index(p.image, "https://") == 0 || index(p.image, "http://") == 0
+		if !web && index(p.image, "/") != 0 {
+			return "image must be an absolute .tar.gz path or an http(s) URL"
+		}
+		if web && len(p.image_sha256) != 64 {
+			return "an image URL needs image_sha256 (64 hex chars)"
 		}
 	}
 	if p.replicas > 1000 {
@@ -206,6 +237,10 @@ func start(p, inst) (r) {
 	if p.mem != "" {
 		c = c + " --mem " + shq(p.mem)
 	}
+	img := image_dir(p)
+	if img != "" {
+		c = c + " --bind " + shq(img+":/app:ro") + " --workdir /app"
+	}
 	for _, b := range p.binds {
 		c = c + " --bind " + shq(b)
 	}
@@ -239,6 +274,7 @@ func stop(inst) {
 	remove(runf(inst, "pfail"))
 	remove(runf(inst, "plast"))
 	remove(runf(inst, "port"))
+	remove(runf(inst, "reason"))
 }
 
 // lowest node port from 31000 not held by an instance on this node
@@ -305,6 +341,9 @@ func reconcile_list(want) (r) {
 		keep[a.inst] = 1
 	}
 	for _, f := range list_dir(home() + "/run") {
+		if contains(f, ".reason") && !has(keep, replace(f, ".reason", "")) {
+			remove(home() + "/run/" + f)
+		}
 		if contains(f, ".pod") {
 			inst := replace(f, ".pod", "")
 			if !has(keep, inst) {
@@ -354,6 +393,14 @@ func reconcile_list(want) (r) {
 		if p.expose > 0 && read_int(runf(inst, "port")) == 0 {
 			write_file(runf(inst, "port"), str(free_port()))
 		}
+		if p.image != "" {
+			why := ensure_image(p)
+			if why != "" {
+				write_file(runf(inst, "reason"), why)
+				continue
+			}
+		}
+		remove(runf(inst, "reason"))
 		np := start(p, inst)
 		write_file(runf(inst, "pid"), str(np))
 		write_file(runf(inst, "restarts"), str(restarts))
@@ -378,7 +425,12 @@ func local_status(node) (r) {
 			if alive(pid) {
 				st = "Running"
 			}
-			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts")), gen: trim(read_file(runf(inst, "gen"))), port: read_int(runf(inst, "port"))})
+			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts")), gen: trim(read_file(runf(inst, "gen"))), port: read_int(runf(inst, "port")), reason: trim(read_file(runf(inst, "reason")))})
+		} else if contains(f, ".reason") {
+			inst := replace(f, ".reason", "")
+			if read_file(runf(inst, "pod")) == "" {
+				out = append(out, Inst{name: inst, pod: "", node: node, state: "Pending", reason: trim(read_file(runf(inst, "reason")))})
+			}
 		}
 	}
 	return out
@@ -429,4 +481,62 @@ func services_of(pods, insts) (r) {
 		}
 	}
 	return out
+}
+
+// images: a .tar.gz unpacked once into $COLONY_HOME/images/<sha256>/ and
+// mounted read-only at /app. Returns "" when ready, else the reason.
+func image_key(p) (r) {
+	if p.image_sha256 != "" {
+		return p.image_sha256
+	}
+	code, out, _ := exec("sha256sum " + shq(p.image) + " 2>/dev/null")
+	if code != 0 || len(out) < 64 {
+		return ""
+	}
+	return substr(out, 0, 64)
+}
+
+func image_dir(p) (r) {
+	if p.image == "" {
+		return ""
+	}
+	k := image_key(p)
+	if k == "" {
+		return ""
+	}
+	return home() + "/images/" + k
+}
+
+func ensure_image(p) (r) {
+	k := image_key(p)
+	if k == "" {
+		return "image not readable: " + p.image
+	}
+	dir := home() + "/images/" + k
+	if file_size(dir+"/.colony-ok") >= 0 {
+		return ""
+	}
+	tmp := dir + ".tmp"
+	src := p.image
+	system("rm -rf " + shq(tmp))
+	mkdir(tmp)
+	if index(src, "/") != 0 {
+		src = tmp + ".tar.gz"
+		if system("curl -fsSL --max-time 120 -o "+shq(src)+" "+shq(p.image)+" 2>/dev/null") != 0 {
+			return "image download failed: " + p.image
+		}
+	}
+	code, out, _ := exec("sha256sum " + shq(src))
+	if code != 0 || substr(out, 0, 64) != k {
+		system("rm -rf " + shq(tmp) + " " + shq(tmp+".tar.gz"))
+		return "image sha256 mismatch: " + p.image
+	}
+	if system("tar -xzf "+shq(src)+" -C "+shq(tmp)+" --no-same-owner 2>/dev/null") != 0 {
+		system("rm -rf " + shq(tmp) + " " + shq(tmp+".tar.gz"))
+		return "image is not a readable .tar.gz: " + p.image
+	}
+	remove(tmp + ".tar.gz")
+	write_file(tmp+"/.colony-ok", k)
+	system("mv " + shq(tmp) + " " + shq(dir))
+	return ""
 }

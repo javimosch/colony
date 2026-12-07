@@ -1,0 +1,57 @@
+{
+  "colony": "a lightweight orchestrator whose pods are cell jails",
+  "one_liner": "Declare pods as JSON; colony keeps their instances running as cell jails on one machine or across a few nodes.",
+  "model": {
+    "pod": "a JSON spec: name, cmd[], replicas, restart, net, mem, probe[], expose, binds[], image",
+    "instance": "one replica of a pod, named <pod>-<i>, running as a detached cell jail on one node",
+    "local mode": "no server: desired state is $COLONY_HOME/pods, `colony agent` reconciles it",
+    "cluster mode": "`colony server` holds desired state and places instances; `colony node` runs them; the CLI talks to the server when COLONY_SERVER is set",
+    "service": "a pod with `expose`: every node proxies that TCP port round-robin to the pod's Running instances on all nodes"
+  },
+  "loop": [
+    "write a pod spec (JSON file)",
+    "colony apply -f pod.json",
+    "colony get  # until every instance of the pod is Running",
+    "change the spec, apply again, then colony rollout NAME until complete is true",
+    "colony delete NAME when done"
+  ],
+  "concepts": {
+    "reconcile": "the agent compares wanted instances with running ones every interval and starts, stops or replaces the difference; it never retries a command for you",
+    "restart": "always (default) restarts exited instances with backoff 100 ms doubling to 10 s; never leaves them Exited",
+    "generation": "a CRC-32 of what an instance was started from; a change replaces instances one at a time per node",
+    "probe": "a liveness command run on the node every probe_every_ms (default 2000); after probe_fails (default 3) failures the instance is restarted",
+    "image": "an absolute .tar.gz path or an http(s) URL with image_sha256; unpacked once per checksum and mounted read-only at /app, which is also the working directory",
+    "placement": "the server puts each instance on the live node with the fewest instances; a node silent for COLONY_NODE_TIMEOUT_MS (10 s) loses its instances",
+    "reason": "why an instance is not running yet (for example an image error); shown by get"
+  },
+  "commands": {
+    "apply -f FILE": "declare or update a pod",
+    "get": "every instance as JSON: name, pod, node, state, pid, restarts, gen, port, reason",
+    "rollout NAME": "desired / running / updated / complete for one pod",
+    "delete NAME": "remove a pod; its instances are stopped",
+    "logs INSTANCE": "an instance's log on this machine",
+    "agent [--once] [--interval MS] [--svc-host IP]": "local-mode reconcile loop",
+    "server [--host H] [--port P]": "cluster control plane (needs COLONY_TOKEN)",
+    "node --name N [--addr IP] [--svc-host IP] [--interval MS]": "cluster node agent (needs COLONY_SERVER, COLONY_TOKEN)",
+    "nodes": "cluster nodes with state and last heartbeat",
+    "guide [--human]": "this manual",
+    "help-json": "the command catalog",
+    "version [--json]": "the colony version"
+  },
+  "examples": [
+    {"goal": "run 3 replicas locally", "do": "echo '{\"name\":\"w\",\"cmd\":[\"sleep\",\"600\"],\"replicas\":3}' > w.json && colony apply -f w.json && colony agent"},
+    {"goal": "serve a packaged app on port 8080 from every node", "do": "{\"name\":\"web\",\"cmd\":[\"python3\",\"app.py\"],\"image\":\"https://example.com/web.tar.gz\",\"image_sha256\":\"<sha256>\",\"net\":\"host\",\"expose\":8080,\"replicas\":4}  (the app listens on $PORT)"},
+    {"goal": "update and wait for the rollout", "do": "colony apply -f web.json; until colony rollout web | grep -q '\"complete\":true'; do sleep 1; done"},
+    {"goal": "start a two-node cluster", "do": "COLONY_TOKEN=t colony server --host 10.0.0.1; COLONY_TOKEN=t COLONY_SERVER=http://10.0.0.1:7470 colony node --name n1 --addr 10.0.0.11"}
+  ],
+  "gotchas": [
+    "cell must be on PATH on every node; colony runs nothing without it",
+    "a jail sees host /usr read-only plus binds and the image; anything else on the host is invisible",
+    "expose needs net: host, and instances must listen on $PORT, not on the exposed port",
+    "a node cut off from the server keeps its instances running: an instance can briefly run on two nodes",
+    "an image path must exist on every node that runs the pod; use a URL with image_sha256 in a cluster",
+    "errors are JSON on stderr; branch on the exit code (80-89 fix the input, 90-99 precondition, 100-109 retry later, 110-119 report a bug)",
+    "the server has no TLS: keep it on a private network or behind a TLS proxy"
+  ],
+  "see_also": ["https://javimosch.github.io/colony/", "https://cli-specs.intrane.fr", "colony help-json"]
+}

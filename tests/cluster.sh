@@ -19,8 +19,8 @@ COLONY_HOME=$T/a $C node --name a --interval 200 2>/dev/null & NA=$!; PIDS="$PID
 COLONY_HOME=$T/b $C node --name b --interval 200 2>/dev/null & NB=$!; PIDS="$PIDS $NB"
 
 # auth
-[ "$(COLONY_TOKEN=wrong $C get 2>/dev/null; echo $?)" = "1" ] && ok "wrong token refused" || ko "wrong token refused"
-COLONY_SERVER=http://127.0.0.1:1 $C get >/dev/null 2>&1; [ $? = 3 ] && ok "unreachable exits 3" || ko "unreachable exits 3"
+[ "$(COLONY_TOKEN=wrong $C get 2>/dev/null; echo $?)" = "90" ] && ok "wrong token refused" || ko "wrong token refused"
+COLONY_SERVER=http://127.0.0.1:1 $C get >/dev/null 2>&1; [ $? = 100 ] && ok "unreachable exits 100" || ko "unreachable exits 100"
 
 printf '{"name":"w","cmd":["sh","-c","exec sleep 300 # colony-test-%s"],"replicas":4}' $$ > $T/w.json
 $C apply -f $T/w.json >/dev/null || ko apply

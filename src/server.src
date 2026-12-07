@@ -96,8 +96,18 @@ func authed(req) (r) {
 	return t != "" && header(req, "Authorization") == "Bearer "+t
 }
 
+// typed error body (cli-output-spec §3); code is the exit code a CLI should use
 func jerr(status, msg) (r) {
-	return response(status, "application/json", "{\"error\":"+json_quote(msg)+"}")
+	code := 85
+	typ := "invalid_value"
+	if index(status, "401") == 0 {
+		code = 90
+		typ = "not_authenticated"
+	} else if index(status, "404") == 0 {
+		code = 92
+		typ = "not_found"
+	}
+	return response(status, "application/json", err_body(code, typ, msg, ""))
 }
 
 func cluster_view() (r) {
@@ -119,6 +129,7 @@ func cluster_view() (r) {
 			rep := parse(seen[a.inst], Inst{})
 			if rep.node == node {
 				i = rep
+				i.pod = a.pod.name
 			}
 		}
 		out = append(out, i)
@@ -161,14 +172,14 @@ func handle(req) (r) {
 		}
 		p := parse(req.body, Pod{})
 		write_file(sdir()+"/pods/"+p.name+".json", req.body)
-		return ok_json("{\"applied\":" + json_quote(p.name) + "}")
+		return ok_json("{\"ok\":true,\"applied\":" + json_quote(p.name) + "}")
 	}
 	if req.method == "DELETE" && index(req.path, "/v1/pods/") == 0 {
 		name := param(req.path, "/v1/pods/")
 		if !valid_name(name) || remove(sdir()+"/pods/"+name+".json") != 0 {
 			return jerr("404 Not Found", "no such pod")
 		}
-		return ok_json("{\"deleted\":" + json_quote(name) + "}")
+		return ok_json("{\"ok\":true,\"deleted\":" + json_quote(name) + "}")
 	}
 	if req.method == "GET" && index(req.path, "/v1/rollout/") == 0 {
 		out := rollout_json(cluster_view(), load_pods_in(sdir()+"/pods"), param(req.path, "/v1/rollout/"))
@@ -204,7 +215,7 @@ func handle(req) (r) {
 
 func run_server(host, port) {
 	if env("COLONY_TOKEN") == "" {
-		fail("COLONY_TOKEN must be set for the server")
+		die(90, "no_token", "COLONY_TOKEN must be set for the server", "export COLONY_TOKEN=$(head -c 24 /dev/urandom | base64)")
 	}
 	mkdir(sdir())
 	mkdir(sdir() + "/pods")

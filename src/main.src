@@ -8,16 +8,21 @@ func auth_headers() (r) {
 	return []string{"Authorization: Bearer " + env("COLONY_TOKEN"), "Content-Type: application/json"}
 }
 
-// remote call; exits 3 when the server cannot be reached
+// remote call. Errors keep the server's typed body and exit with its code;
+// a transport failure is 100 (retry later), an unexpected status 105.
 func api(method, path, body) (r) {
 	status, out, err := http_request(method, server_url()+path, auth_headers(), body)
 	if err != "" {
-		eprintln("{\"error\":\"server unreachable\",\"detail\":" + json_quote(err) + "}")
-		exit(3)
+		die(100, "server_unreachable", "cannot reach "+server_url()+": "+err, "check COLONY_SERVER and that `colony server` is running")
 	}
 	if status >= 400 {
+		raw, e := json_get(out, ".error.code")
+		code := parse_int(raw)
+		if e != "" || code < 80 || code > 119 {
+			die(105, "server_error", "server answered HTTP "+str(status), "")
+		}
 		eprintln(out)
-		exit(1)
+		exit(code)
 	}
 	return out
 }
@@ -33,6 +38,7 @@ func local_get() (r) {
 		i := Inst{name: a.inst, pod: a.pod.name, node: "local", state: "Pending"}
 		if has(seen, a.inst) {
 			i = parse(seen[a.inst], Inst{})
+			i.pod = a.pod.name
 		}
 		out = append(out, i)
 	}
@@ -41,10 +47,10 @@ func local_get() (r) {
 
 func run_node(name, interval, addr, svchost) {
 	if server_url() == "" {
-		fail("COLONY_SERVER must be set for a node")
+		die(90, "no_server", "COLONY_SERVER must be set for a node", "export COLONY_SERVER=http://HOST:7470")
 	}
 	if !valid_name(name) {
-		fail("node name must be [a-z0-9-]{1,48}")
+		die(80, "invalid_arguments", "node needs --name ([a-z0-9-]{1,48})", "colony node --name n1")
 	}
 	eprintln("{\"node\":" + json_quote(name) + ",\"server\":" + json_quote(server_url()) + "}")
 	started := make(map[int]int)
@@ -79,67 +85,96 @@ func flag(a, name, def) (r) {
 	return def
 }
 
-func usage() {
-	println("colony — lightweight orchestrator; pods are cell jails")
-	println("")
-	println("local mode (one machine, no server):")
-	println("  colony agent [--once] [--interval MS] [--svc-host IP]   reconcile $COLONY_HOME/pods")
-	println("")
-	println("cluster mode (COLONY_TOKEN required everywhere):")
-	println("  colony server [--host H] [--port P]     control plane (default 127.0.0.1:7470)")
-	println("  colony node --name N [--addr IP] [--svc-host IP] [--interval MS]")
-	println("                                          node agent, needs COLONY_SERVER; --addr is how")
-	println("                                          other nodes reach this one (default 127.0.0.1)")
-	println("  colony nodes                            cluster nodes as JSON")
-	println("")
-	println("both (remote when COLONY_SERVER is set, else local):")
-	println("  colony apply -f pod.json   declare a pod: name, cmd[], replicas, restart always|never, net none|host, mem,")
-	println("                             probe[] (liveness cmd run on the node), probe_every_ms, probe_fails,")
-	println("                             expose (service port; needs net host; instances get $PORT)")
-	println("  colony delete NAME         remove a pod")
-	println("  colony get                 instances as JSON")
-	println("  colony rollout NAME        how many instances run the current spec")
-	println("  colony logs INSTANCE       print an instance log (on this machine)")
-	println("")
-	println("exit codes: 0 ok, 1 error, 2 usage, 3 server unreachable")
+func help_json() (r) {
+	return "{\"version\":" + json_quote(colony_version()) + ",\"output\":\"json\",\"commands\":{" +
+		"\"apply\":{\"args\":[],\"flags\":[\"-f <file>\"],\"auth\":false}," +
+		"\"get\":{\"args\":[],\"flags\":[],\"auth\":false}," +
+		"\"rollout\":{\"args\":[\"name\"],\"flags\":[],\"auth\":false}," +
+		"\"delete\":{\"args\":[\"name\"],\"flags\":[],\"auth\":false}," +
+		"\"logs\":{\"args\":[\"instance\"],\"flags\":[],\"auth\":false}," +
+		"\"nodes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
+		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\"],\"auth\":false}," +
+		"\"server\":{\"args\":[],\"flags\":[\"--host <h>\",\"--port <p>\"],\"auth\":true}," +
+		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\"],\"auth\":true}," +
+		"\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
+		"\"help-json\":{\"args\":[],\"flags\":[],\"auth\":false}," +
+		"\"version\":{\"args\":[],\"flags\":[\"--json\"],\"auth\":false}}," +
+		"\"exit_codes\":{\"0\":\"success\",\"80\":\"invalid arguments\",\"85\":\"invalid value or spec\",\"90\":\"not authenticated (COLONY_TOKEN)\",\"92\":\"not found\",\"100\":\"server unreachable (retry)\",\"105\":\"server error\",\"110\":\"internal\"}," +
+		"\"env\":[\"COLONY_HOME\",\"COLONY_SERVER\",\"COLONY_TOKEN\",\"COLONY_NODE_TIMEOUT_MS\",\"COLONY_PORT_BASE\"]," +
+		"\"see_also\":\"colony guide\"}"
+}
+
+func has_arg(a, x) (r) {
+	for _, v := range a {
+		if v == x {
+			return true
+		}
+	}
+	return false
 }
 
 func main() {
 	a := args()
 	if len(a) < 2 {
-		usage()
-		exit(2)
+		die(80, "missing_command", "no command given", "colony help-json")
+	}
+	c := a[1]
+	if c == "help-json" || c == "--help-json" {
+		println(help_json())
+		exit(0)
+	}
+	if c == "guide" {
+		if has_arg(a, "--human") {
+			println(guide_md())
+		} else {
+			println(guide_json())
+		}
+		exit(0)
+	}
+	if c == "version" || c == "--version" {
+		if has_arg(a, "--json") {
+			println("{\"ok\":true,\"version\":" + json_quote(colony_version()) + "}")
+		} else {
+			println(colony_version())
+		}
+		exit(0)
+	}
+	if c == "help" || c == "--help" || c == "-h" {
+		println(guide_md())
+		exit(0)
 	}
 	ensure_dirs()
-	c := a[1]
 	remote := server_url() != ""
 	if c == "apply" {
 		if len(a) < 4 || a[2] != "-f" {
-			fail("usage: colony apply -f pod.json")
+			die(80, "invalid_arguments", "apply needs -f FILE", "colony apply -f pod.json")
 		}
 		raw := read_file(a[3])
+		if raw == "" {
+			die(92, "not_found", "cannot read "+a[3], "")
+		}
 		why := check_pod(raw)
 		if why != "" {
-			fail(why)
+			die(85, "invalid_spec", why, "colony guide")
 		}
 		if remote {
 			println(api("PUT", "/v1/pods", raw))
 		} else {
 			p := parse(raw, Pod{})
 			write_file(home()+"/pods/"+p.name+".json", raw)
-			println("{\"applied\":" + json_quote(p.name) + "}")
+			println("{\"ok\":true,\"applied\":" + json_quote(p.name) + "}")
 		}
 	} else if c == "delete" {
 		if len(a) < 3 || !valid_name(a[2]) {
-			fail("usage: colony delete NAME")
+			die(80, "invalid_arguments", "delete needs a pod NAME ([a-z0-9-]{1,48})", "colony get")
 		}
 		if remote {
 			println(api("DELETE", "/v1/pods/"+a[2], ""))
 		} else {
 			if remove(home()+"/pods/"+a[2]+".json") != 0 {
-				fail("no such pod: " + a[2])
+				die(92, "not_found", "no such pod: "+a[2], "colony get")
 			}
-			println("{\"deleted\":" + json_quote(a[2]) + "}")
+			println("{\"ok\":true,\"deleted\":" + json_quote(a[2]) + "}")
 		}
 	} else if c == "get" {
 		if remote {
@@ -149,41 +184,39 @@ func main() {
 		}
 	} else if c == "rollout" {
 		if len(a) < 3 || !valid_name(a[2]) {
-			fail("usage: colony rollout NAME")
+			die(80, "invalid_arguments", "rollout needs a pod NAME", "colony get")
 		}
 		if remote {
 			println(api("GET", "/v1/rollout/"+a[2], ""))
 		} else {
 			out := rollout_json(parse(local_get(), []Inst{}), load_pods_in(home()+"/pods"), a[2])
 			if out == "" {
-				fail("no such pod: " + a[2])
+				die(92, "not_found", "no such pod: "+a[2], "colony get")
 			}
 			println(out)
 		}
 	} else if c == "nodes" {
 		if !remote {
-			fail("nodes needs COLONY_SERVER")
+			die(90, "no_server", "nodes needs a cluster", "export COLONY_SERVER=http://HOST:7470")
 		}
 		println(api("GET", "/v1/nodes", ""))
 	} else if c == "logs" {
 		if len(a) < 3 || !valid_name(a[2]) {
-			fail("usage: colony logs INSTANCE")
+			die(80, "invalid_arguments", "logs needs an INSTANCE name", "colony get")
 		}
-		print(read_file(home() + "/logs/" + a[2] + ".log"))
+		lp := home() + "/logs/" + a[2] + ".log"
+		if file_size(lp) < 0 {
+			die(92, "not_found", "no log for "+a[2]+" on this machine", "run colony logs on the node that runs it")
+		}
+		print(read_file(lp))
 	} else if c == "server" {
 		run_server(flag(a, "--host", "127.0.0.1"), parse_int(flag(a, "--port", "7470")))
 	} else if c == "node" {
 		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"))
 	} else if c == "agent" {
 		interval := parse_int(flag(a, "--interval", "200"))
-		once := false
-		for _, x := range a {
-			if x == "--once" {
-				once = true
-			}
-		}
-		if once {
-			println("{\"actions\":" + str(reconcile_list(expand(load_pods_in(home()+"/pods")))) + "}")
+		if has_arg(a, "--once") {
+			println("{\"ok\":true,\"actions\":" + str(reconcile_list(expand(load_pods_in(home()+"/pods")))) + "}")
 			exit(0)
 		}
 		eprintln("{\"agent\":\"local\",\"home\":" + json_quote(home()) + "}")
@@ -200,12 +233,7 @@ func main() {
 			}
 			sleep(interval)
 		}
-	} else if c == "--help" || c == "help" || c == "-h" {
-		usage()
-	} else if c == "version" || c == "--version" {
-		println("{\"version\":\"0.1.0\"}")
 	} else {
-		usage()
-		exit(2)
+		die(80, "unknown_command", "unknown command \""+c+"\"", "colony help-json")
 	}
 }

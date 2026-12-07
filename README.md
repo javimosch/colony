@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.1.0, the first release (M0–M3): one machine or a small cluster.** Not
+**Status: v0.2.0 (M0–M4).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -28,8 +28,7 @@ and get back exactly the instances they should run. A node silent for 10 s
 (`COLONY_NODE_TIMEOUT_MS`) is NotReady, and its instances are placed elsewhere.
 A node that cannot reach the server **keeps running what it has**, so a
 partitioned node and its replacement can run the same instance at once until
-the partition heals. There is no fencing yet. Exit codes: 0 ok, 1 error,
-2 usage, 3 server unreachable.
+the partition heals. There is no fencing yet. 
 
 ## Install
 
@@ -44,6 +43,37 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## Agent-first contract
+
+colony follows the [agent-first CLI specs](https://cli-specs.intrane.fr), and
+`tests/conformance.sh` runs `cli-spec-conformance` against every build
+(output and guide specs: 19/19).
+
+- stdout carries data only, as JSON. Errors are typed JSON on stderr:
+  `{"ok":false,"error":{"code","type","message","recoverable","suggestions"}}`.
+- The exit code always equals `error.code`: 80–89 fix the input, 90–99
+  precondition (90 no or wrong token, 92 not found), 100–109 retry later
+  (100 server unreachable), 110–119 bug.
+- `colony help-json` is the command catalog, `colony guide` the embedded manual
+  (`--human` for markdown), `colony version --json` the version.
+
+## Images (M4)
+
+```json
+{"name":"web","cmd":["python3","app.py"],"image":"https://example.com/web.tar.gz",
+ "image_sha256":"<64 hex>","net":"host","expose":8080}
+```
+
+`image` is a `.tar.gz`, either an absolute path on the node or an http(s) URL.
+A URL needs `image_sha256`. The node downloads it with curl, checks the
+checksum, unpacks it once into `$COLONY_HOME/images/<sha256>/`, and mounts it
+**read-only at `/app`**, which is also the working directory. An image error
+does not crash anything: the instance stays `Pending` and `get` shows the
+`reason`. The image's checksum is part of the spec generation, so a new image
+rolls out like any other change. These are app bundles run with the host's
+`/usr`, not OCI images: no layers, no registry protocol, and the image cannot
+bring its own libc.
 
 ## Services (M3)
 
@@ -110,13 +140,14 @@ colony starts from, not a finished comparison. Single run, no repetition.
 
 ## Tests
 
-`tests/local.sh`, `tests/lifecycle.sh` (probe restart, rolling update never below 2/3 Running), `tests/cluster.sh` and `tests/services.sh` (round-robin locally and across 2 nodes, scale-down follows) (server and 2 nodes on localhost:
+`tests/all.sh` runs every suite: `tests/local.sh`, `tests/images.sh`, `tests/conformance.sh`, `tests/lifecycle.sh` (probe restart, rolling update never below 2/3 Running), `tests/cluster.sh` and `tests/services.sh` (round-robin locally and across 2 nodes, scale-down follows) (server and 2 nodes on localhost:
 spread, auth, node loss → reschedule, scale, delete). Each takes under 10 s.
 
 ## Limits (honest)
 - server is a single point of control: no HA, no TLS. Put it behind a TLS proxy or a private network
 - no fencing of partitioned nodes (see above)
-- pods run host binaries (cell binds /usr read-only) plus `binds`; no images yet (M4)
+- images are app tarballs run with the host's /usr, not OCI images: no layers or registry protocol
+- an image download blocks that node's reconcile loop until it finishes (2-minute cap)
 - networking: loopback-only or host net; services are TCP only, no pod overlay (M6), service ports are not removed until the agent restarts
 - `net: host` jails share the node's network: the port isolation you would get from network namespaces is not there
 - probes are exec on the node only (no in-jail exec, no readiness gating)

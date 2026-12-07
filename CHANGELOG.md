@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.0 (2026-12-07)
+
+M4: images, and the agent-first output and guide specs.
+
+- **Breaking: exit codes.** 1/2/3 become the cli-output-spec ranges: 80
+  invalid arguments, 85 invalid spec, 90 not authenticated, 92 not found,
+  100 server unreachable, 105 server error. Errors are typed JSON on stderr,
+  and API errors carry the same shape.
+- `help-json`, `guide [--human]` (an embedded agent-skill manual) and
+  `version --json`. `cli-spec-conformance` passes 19/19 checks for output
+  and guide.
+- **Images**: `image` (a .tar.gz path or a URL with `image_sha256`) is verified,
+  unpacked once per checksum, and mounted read-only at `/app` as the working
+  directory. Failures show as a `reason` on a `Pending` instance.
+- Success bodies now carry `"ok":true`.
+
 ## v0.1.0 (2026-12-07)
 
 First release.

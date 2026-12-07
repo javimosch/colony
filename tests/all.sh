@@ -1,0 +1,7 @@
+#!/bin/sh
+# Every suite; each is under ~10 s.
+cd "$(dirname "$0")" && f=0
+for t in local lifecycle cluster services images conformance; do
+  r=$(timeout 30 ./$t.sh 2>&1 | tail -1); echo "$t: $r"; [ "$r" = PASS ] || f=1
+done
+exit $f
