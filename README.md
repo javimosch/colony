@@ -21,6 +21,22 @@ Pod spec: `name`, `cmd[]`, `replicas`, `restart` (`always`|`never`),
 (default `~/.colony`): `pods/` = desired, `run/` = actual. Crash-looping pods
 back off exponentially (100 ms → 10 s).
 
+## First numbers (2026-12-07)
+Throwaway Debian 12 KVM VM on pve2: 2 vCPU, 2 GB RAM, 6 GB disk. Each pod is a
+`sleep`; for k3s the busybox image was pulled beforehand and pods requested 1m CPU / 1Mi memory.
+
+| | colony M0 | k3s (v1.x, default install) |
+|---|---|---|
+| 50 pods → Running | **0.15 s** | 27.3 s |
+| 100 pods → Running | **0.44 s** | failed: the API server stopped answering (TLS handshake timeout); host had 39 MB free |
+| node ready | instant (no server) | 12.0 s |
+| control-plane idle RSS | **0.9 MB** (agent) | 784 MB k3s-server + 125 MB containerd |
+| binaries | 50 KB colony + 155 KB cell | 82 MB k3s |
+
+This is not like-for-like: colony M0 has no API server, scheduler, images, overlay network,
+or probes, which is exactly where k3s spends its time and memory. Read it as the floor
+colony starts from, not a finished comparison. Single run, no repetition.
+
 ## M0 limits (honest)
 - one node; no scheduler, no API server (the spec dir *is* the API)
 - pods run host binaries (cell binds /usr read-only); no OCI images yet
