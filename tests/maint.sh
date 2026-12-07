@@ -22,6 +22,6 @@ before=$(pgrep -f "colony-mntest-$$" | wc -l)
 out=$($C drain a); echo "$out" | grep -q '"evicted":4' && ok "drain evicts 4" || ko "drain: $out"
 waitfor '[ "$(on b)" -eq 4 ] && [ "$(on a)" -eq 0 ]' && ok "drained instances run on b, none left on a" || ko "after drain a=$(on a) b=$(on b)"
 sleep 2; after=$(pgrep -f "colony-mntest-$$" | wc -l)
-[ "$after" -eq "$before" ] && ok "no duplicates after drain ($after procs)" || ko "proc count $before -> $after"; ps -eo pid,ppid,args | grep "[c]olony-mntest"
+[ "$after" -eq "$before" ] && ok "no duplicates after drain ($after procs)" || ko "proc count $before -> $after"
 $C cordon zz/x >/dev/null 2>&1; [ $? = 80 ] && ok "bad node name refused" || ko "bad name"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }
