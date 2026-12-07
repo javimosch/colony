@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.13.0 (2026-12-07)
+
+M15: Prometheus `/metrics` on the server (token-guarded): build info, nodes,
+instances by state, ready instances, restarts.
+
 ## v0.12.0 (2026-12-07)
 
 M14: remote logs. Node agents serve a token-guarded log API

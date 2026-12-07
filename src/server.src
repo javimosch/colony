@@ -321,6 +321,9 @@ func handle(req) (r) {
 		}
 		return ok_json(read_events(sdir(), pre, 200))
 	}
+	if req.method == "GET" && req.path == "/metrics" {
+		return response("200 OK", "text/plain; version=0.0.4", metrics_text())
+	}
 	if req.method == "GET" && req.path == "/v1/nodes" {
 		return ok_json(node_view())
 	}
@@ -456,4 +459,52 @@ func proxy_logs(inst, q) (r) {
 		return jerr("404 Not Found", "node "+nm+" has no log for "+inst)
 	}
 	return ok_text(out)
+}
+
+// Prometheus text exposition (format 0.0.4)
+func metrics_text() (r) {
+	now := now_ms()
+	o := "# HELP colony_build_info colony version\n# TYPE colony_build_info gauge\ncolony_build_info{version=\"" + colony_version() + "\"} 1\n"
+	ready := 0
+	lost := 0
+	cord := 0
+	for _, n := range load_nodes() {
+		if node_live(n, now) {
+			ready = ready + 1
+		} else {
+			lost = lost + 1
+		}
+		if file_size(sdir()+"/cordon/"+n.name) >= 0 {
+			cord = cord + 1
+		}
+	}
+	o = o + "# HELP colony_nodes nodes by state\n# TYPE colony_nodes gauge\n"
+	o = o + "colony_nodes{state=\"ready\"} " + str(ready) + "\ncolony_nodes{state=\"lost\"} " + str(lost) + "\ncolony_nodes{state=\"cordoned\"} " + str(cord) + "\n"
+	byps := make(map[string]int)
+	rst := make(map[string]int)
+	rdy := make(map[string]int)
+	for _, i := range cluster_view() {
+		k := i.pod + "|" + i.state
+		byps[k] = byps[k] + 1
+		rst[i.pod] = rst[i.pod] + i.restarts
+		if i.ready {
+			rdy[i.pod] = rdy[i.pod] + 1
+		} else if !has(rdy, i.pod) {
+			rdy[i.pod] = 0
+		}
+	}
+	o = o + "# HELP colony_instances instances by pod and state\n# TYPE colony_instances gauge\n"
+	for _, k := range keys(byps) {
+		j := index(k, "|")
+		o = o + "colony_instances{pod=\"" + substr(k, 0, j) + "\",state=\"" + substr(k, j+1, len(k)) + "\"} " + str(byps[k]) + "\n"
+	}
+	o = o + "# HELP colony_instances_ready ready instances by pod\n# TYPE colony_instances_ready gauge\n"
+	for _, k := range keys(rdy) {
+		o = o + "colony_instances_ready{pod=\"" + k + "\"} " + str(rdy[k]) + "\n"
+	}
+	o = o + "# HELP colony_restarts_total restarts reported by nodes, by pod\n# TYPE colony_restarts_total counter\n"
+	for _, k := range keys(rst) {
+		o = o + "colony_restarts_total{pod=\"" + k + "\"} " + str(rst[k]) + "\n"
+	}
+	return o
 }

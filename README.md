@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.12.0 (M0–M14).** Not
+**Status: v0.13.0 (M0–M15).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,13 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## Metrics (M15)
+
+`GET /metrics` on the server returns Prometheus text and needs the bearer
+token (Prometheus: `authorization: {credentials_file: ...}`):
+`colony_build_info`, `colony_nodes{state}`, `colony_instances{pod,state}`,
+`colony_instances_ready{pod}`, `colony_restarts_total{pod}`.
 
 ## Remote logs (M14)
 
