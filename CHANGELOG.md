@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.14.0 (2026-12-07)
+
+M16: security.
+
+- `colony serve --tls-cert/--tls-key`: native HTTPS. Clients verify the
+  certificate; `SSL_CERT_FILE` trusts a private CA.
+- Per-node join tokens: `colony token create|revoke|list`. A join token
+  authenticates only that node's heartbeat. The server uses it to reach the
+  node's log API.
+
 ## v0.13.0 (2026-12-07)
 
 M15: Prometheus `/metrics` on the server (token-guarded): build info, nodes,

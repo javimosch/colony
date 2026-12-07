@@ -46,7 +46,8 @@
     "secret set NAME | secret delete NAME | secret list": "manage secrets; set reads the value from stdin",
     "cordon|uncordon|drain NODE": "node maintenance against COLONY_SERVER; drain = cordon + reschedule the node's instances",
     "events [PREFIX]": "last 200 cluster events (JSON array), optionally filtered by object prefix; the first thing to read when something is Pending or flapping",
-    "logs INSTANCE [--tail N]": "instance log; local file, or through the server and the node's API when COLONY_SERVER is set"
+    "logs INSTANCE [--tail N]": "instance log; local file, or through the server and the node's API when COLONY_SERVER is set",
+    "token create|revoke NODE | token list": "per-node join tokens: valid only for that node's heartbeat"
   },
   "examples": [
     {
@@ -79,9 +80,9 @@
     "errors are JSON on stderr; branch on the exit code (80-89 fix the input, 90-99 precondition, 100-109 retry later, 110-119 report a bug)",
     "the server has no TLS: keep it on a private network or behind a TLS proxy",
     "daemon status exits 3 when the server is not running (cli-daemon-spec), not an error range",
-    "secrets travel in clear between server and nodes until TLS (M16): keep the server on a private network",
     "mem is both the cgroup cap and the scheduling request; pods without mem request nothing and can overcommit a node",
-    "remote logs need the server to reach each node at --addr:--api-port (default 7471)"
+    "remote logs need the server to reach each node at --addr:--api-port (default 7471)",
+    "with a private CA, set SSL_CERT_FILE=ca.pem on every client and node; an untrusted certificate is exit 100"
   ],
   "see_also": [
     "https://javimosch.github.io/colony/",

@@ -117,9 +117,10 @@ func help_json() (r) {
 		"\"uncordon\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"drain\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"events\":{\"args\":[\"[prefix]\"],\"flags\":[],\"auth\":true}," +
+		"\"token\":{\"args\":[\"create|revoke|list\",\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"nodes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\"],\"auth\":false}," +
-		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\"],\"auth\":true}," +
+		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\",\"--tls-cert <pem>\",\"--tls-key <pem>\"],\"auth\":true}," +
 		"\"daemon\":{\"args\":[\"start|stop|status\"],\"flags\":[\"--host <h>\",\"--port <p>\"],\"auth\":false}," +
 		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\",\"--mem-capacity <size>\",\"--label <k=v> (repeatable)\",\"--api-port <p> (default 7471, 0 = off)\"],\"auth\":true}," +
 		"\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
@@ -295,6 +296,26 @@ func main() {
 			die(80, "needs_server", "events are recorded by the server: set COLONY_SERVER", "COLONY_SERVER=http://ctl:7470 colony events")
 		}
 		println(api("GET", "/v1/events/"+pre, ""))
+	} else if c == "token" {
+		sub := ""
+		if len(a) > 2 {
+			sub = a[2]
+		}
+		if !remote {
+			die(80, "needs_server", "join tokens are issued by the server: set COLONY_SERVER", "COLONY_SERVER=http://ctl:7470 colony token create n1")
+		}
+		if sub == "list" {
+			println(api("GET", "/v1/tokens", ""))
+			exit(0)
+		}
+		if len(a) < 4 || !valid_name(a[3]) || (sub != "create" && sub != "revoke") {
+			die(80, "invalid_arguments", "token create NODE | token revoke NODE | token list", "colony token create n1")
+		}
+		if sub == "create" {
+			println(api("POST", "/v1/tokens/"+a[3], ""))
+		} else {
+			println(api("DELETE", "/v1/tokens/"+a[3], ""))
+		}
 	} else if c == "nodes" {
 		if !remote {
 			die(90, "no_server", "nodes needs a cluster", "export COLONY_SERVER=http://HOST:7470")
@@ -314,7 +335,7 @@ func main() {
 		}
 		print(read_file(lp))
 	} else if c == "serve" || c == "server" {
-		run_server(listen_host(a), listen_port(a))
+		run_server(listen_host(a), listen_port(a), flag(a, "--tls-cert", ""), flag(a, "--tls-key", ""))
 	} else if c == "daemon" {
 		sub := ""
 		if len(a) > 2 {

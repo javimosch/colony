@@ -23,7 +23,7 @@ breaks a MUST does not ship.
 | M13 | v0.11.0 | events | append-only event log (`colony events`): placements, restarts, probe failures | done |
 | M14 | v0.12.0 | remote logs | `colony logs` from anywhere, fetched through the server from the node | done |
 | M15 | v0.13.0 | metrics | `GET /metrics` in Prometheus text format | done |
-| M16 | v0.14.0 | transport security | TLS on the server, per-node join tokens | |
+| M16 | v0.14.0 | transport security | TLS on the server, per-node join tokens | done |
 | M17 | v0.15.0 | state | `export` / `import`, durable writes (fsync), restore drill test | |
 | M18 | v0.16.0 | feedback + update specs | `feedback`, `update` (verified self-update from GitHub releases) | |
 | M19 | v0.17.0 | VM pods | `runtime: spore` runs an instance as a KVM guest | |

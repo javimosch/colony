@@ -154,6 +154,23 @@ func authed(req) (r) {
 	return t != "" && header(req, "Authorization") == "Bearer "+t
 }
 
+// a per-node join token: valid only for that node's own heartbeat
+func node_authed(req, name) (r) {
+	if !valid_name(name) {
+		return false
+	}
+	t := trim(read_file(sdir() + "/tokens/" + name))
+	return t != "" && header(req, "Authorization") == "Bearer "+t
+}
+
+func node_token_for(name) (r) {
+	t := trim(read_file(sdir() + "/tokens/" + name))
+	if t == "" {
+		t = token()
+	}
+	return t
+}
+
 // typed error body (cli-output-spec §3); code is the exit code a CLI should use
 func jerr(status, msg) (r) {
 	code := 85
@@ -217,8 +234,38 @@ func handle(req) (r) {
 	if req.path == "/_health" || req.path == "/healthz" {
 		return ok_json("{\"ok\":true,\"service\":\"colony\",\"pid\":" + str(my_pid()) + "}")
 	}
-	if !authed(req) {
+	hbok := false
+	if req.method == "POST" && req.path == "/v1/heartbeat" && json_valid(req.body) {
+		hbn, e := json_get(req.body, ".name")
+		if e == "" && len(hbn) > 2 {
+			hbok = node_authed(req, substr(hbn, 1, len(hbn)-1))
+		}
+	}
+	if !authed(req) && !hbok {
 		return jerr("401 Unauthorized", "missing or wrong bearer token")
+	}
+	if index(req.path, "/v1/tokens") == 0 {
+		nm := param(req.path, "/v1/tokens/")
+		if req.method == "GET" && req.path == "/v1/tokens" {
+			return ok_json(json(list_dir(sdir() + "/tokens")))
+		}
+		if !valid_name(nm) {
+			return jerr("400 Bad Request", "node name must be [a-z0-9-]{1,48}")
+		}
+		if req.method == "POST" {
+			t := to_hex(rand_bytes(24))
+			system("umask 077 && : > " + shq(sdir()+"/tokens/"+nm))
+			write_file(sdir()+"/tokens/"+nm, t)
+			emit_event(sdir(), "Normal", "TokenIssued", nm, "join token issued")
+			return ok_json("{\"ok\":true,\"node\":" + json_quote(nm) + ",\"token\":" + json_quote(t) + "}")
+		}
+		if req.method == "DELETE" {
+			if remove(sdir()+"/tokens/"+nm) != 0 {
+				return jerr("404 Not Found", "no token for "+nm)
+			}
+			emit_event(sdir(), "Warning", "TokenRevoked", nm, "join token revoked")
+			return ok_json("{\"ok\":true,\"revoked\":" + json_quote(nm) + "}")
+		}
 	}
 	if req.method == "GET" && req.path == "/v1/pods" {
 		return ok_json(json(cluster_view()))
@@ -382,7 +429,7 @@ func handle(req) (r) {
 	return jerr("404 Not Found", "no such route")
 }
 
-func run_server(host, port) {
+func run_server(host, port, cert, key) {
 	ensure_dirs()
 	system("chmod 700 " + shq(home()))
 	ensure_token()
@@ -393,18 +440,35 @@ func run_server(host, port) {
 	mkdir(sdir() + "/reason")
 	mkdir(sdir() + "/cordon")
 	mkdir(sdir() + "/lost")
+	mkdir(sdir() + "/tokens")
+	system("chmod 700 " + shq(sdir()+"/tokens"))
 	mkdir(sdir() + "/secrets")
 	system("chmod 700 " + shq(sdir()+"/secrets"))
 	harden(1048576, 10000)
+	ctx := 0
+	if cert != "" {
+		ctx = tls_server_ctx(cert, key)
+		if ctx == 0 {
+			die(85, "tls_load_failed", "cannot load --tls-cert/--tls-key PEM files", "colony serve --tls-cert server.crt --tls-key server.key")
+		}
+	}
 	srv := listen_on(host, port)
 	if srv < 0 {
 		die(100, "bind_failed", "cannot listen on "+host+":"+str(port), "colony serve --port OTHER")
 	}
-	eprintln("[serve] listening on http://" + host + ":" + str(port))
+	sch := "http"
+	if ctx != 0 {
+		sch = "https"
+	}
+	eprintln("[serve] listening on " + sch + "://" + host + ":" + str(port))
 	go scheduler_loop()
 	for {
 		conn := accept(srv)
-		go machweb_handle(conn, handle)
+		if ctx != 0 {
+			go machweb_accept_tls(ctx, conn, handle)
+		} else {
+			go machweb_handle(conn, handle)
+		}
 	}
 }
 
@@ -451,7 +515,7 @@ func proxy_logs(inst, q) (r) {
 	if n.api_port <= 0 {
 		return jerr("404 Not Found", "node "+nm+" does not serve logs (older agent)")
 	}
-	st, out, err := http_request("GET", "http://"+n.addr+":"+str(n.api_port)+"/v1/logs/"+inst+"?tail="+str(tail_param(q)), []string{"Authorization: Bearer " + token()}, "")
+	st, out, err := http_request("GET", "http://"+n.addr+":"+str(n.api_port)+"/v1/logs/"+inst+"?tail="+str(tail_param(q)), []string{"Authorization: Bearer " + node_token_for(nm)}, "")
 	if err != "" {
 		return jerr("502 Bad Gateway", "node "+nm+" unreachable: "+err)
 	}

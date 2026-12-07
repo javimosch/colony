@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.13.0 (M0–M15).** Not
+**Status: v0.14.0 (M0–M16).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,22 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## TLS and join tokens (M16)
+
+```sh
+colony serve --host 10.0.0.1 --tls-cert server.crt --tls-key server.key
+export COLONY_SERVER=https://10.0.0.1:7470 SSL_CERT_FILE=ca.pem   # trust a private CA
+colony token create n1      # {"token":"..."}: give it to node n1 as COLONY_TOKEN
+colony token revoke n1
+colony token list
+```
+
+The server terminates TLS itself, and clients verify the certificate (exit
+100 when it is not trusted). A join token is valid only for the heartbeat of
+the node it was issued for: it cannot read pods or secrets, nor heartbeat as
+another node. The admin token still works everywhere. The node log API (M14)
+is plain HTTP guarded by the node's token; keep it on the private network.
 
 ## Metrics (M15)
 
@@ -147,8 +163,8 @@ reference. Values reach the jail through a 0600 env file that the launching
 shell sources, so they never appear on a command line, and `get` never shows
 them. A changed secret value changes the spec generation, so rotation rolls
 the pod. An instance whose secret is missing stays `Pending` with
-`reason: secret not found: NAME`. Secrets travel in clear over HTTP until M16
-(TLS); keep the server on a private network.
+`reason: secret not found: NAME`. Secrets travel in clear unless the server
+runs with TLS (M16).
 
 ## Running the control plane (M5)
 
