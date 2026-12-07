@@ -16,7 +16,7 @@ breaks a MUST does not ship.
 | M6 | v0.4.0 | config | `env` map, server-side secrets injected as env, never echoed by `get` | done |
 | M7 | v0.5.0 | jobs | run-to-completion pods (`kind: job`, completions, exit status) and `every_s` schedules | done |
 | M8 | v0.6.0 | resources | memory requests, node capacity, fit-aware scheduling, `Pending` reasons | done |
-| M9 | v0.7.0 | placement | node labels, `node_selector`, spread replicas across nodes | |
+| M9 | v0.7.0 | placement | node labels, `node_selector`, spread replicas across nodes | done |
 | M10 | v0.8.0 | maintenance | `cordon`, `uncordon`, `drain` | |
 | M11 | v0.9.0 | readiness | readiness probes; only Ready instances receive service traffic | |
 | M12 | v0.10.0 | discovery | every pod gets `COLONY_SVC_<NAME>=host:port` for each service | |

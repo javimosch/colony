@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.7.0 (2026-12-07)
+
+M9: placement.
+
+- Node labels (`--label k=v`, repeatable), shown by `colony nodes`.
+- Pod `node_selector` and `max_per_node`, with `Pending` reasons.
+- Replicas spread across nodes before balancing total load.
+
 ## v0.6.0 (2026-12-07)
 
 M8: memory-aware scheduling.

@@ -61,6 +61,7 @@ func schedule() (r) {
 		}
 	}
 	load := make(map[string]int)
+	podon := make(map[string]int)
 	used := make(map[string]int)
 	capm := make(map[string]int)
 	live := []NodeStatus{}
@@ -76,6 +77,7 @@ func schedule() (r) {
 		cur := trim(read_file(sdir() + "/assign/" + a.inst))
 		if cur != "" && has(load, cur) {
 			load[cur] = load[cur] + 1
+			podon[a.pod.name+"@"+cur] = podon[a.pod.name+"@"+cur] + 1
 			used[cur] = used[cur] + mem_bytes(a.pod.mem)
 		}
 	}
@@ -91,20 +93,35 @@ func schedule() (r) {
 		}
 		need := mem_bytes(a.pod.mem)
 		best := ""
+		why := ""
 		for _, n := range live {
-			if capm[n.name] > 0 && used[n.name]+need > capm[n.name] {
+			if !selector_ok(a.pod.node_selector, n.labels) {
+				if why == "" {
+					why = "no Ready node matches node_selector " + join(a.pod.node_selector, ",")
+				}
 				continue
 			}
-			if best == "" || load[n.name] < load[best] {
+			k := a.pod.name + "@" + n.name
+			if a.pod.max_per_node > 0 && podon[k] >= a.pod.max_per_node {
+				why = "every matching node already runs max_per_node=" + str(a.pod.max_per_node) + " instances"
+				continue
+			}
+			if capm[n.name] > 0 && used[n.name]+need > capm[n.name] {
+				why = "no node has " + a.pod.mem + " of memory free"
+				continue
+			}
+			// spread a pod's replicas first, then balance total load
+			if best == "" || podon[k] < podon[a.pod.name+"@"+best] || (podon[k] == podon[a.pod.name+"@"+best] && load[n.name] < load[best]) {
 				best = n.name
 			}
 		}
 		if best == "" {
-			sched_reason(a.inst, "no node has "+a.pod.mem+" of memory free")
+			sched_reason(a.inst, why)
 			continue
 		}
 		sched_reason(a.inst, "")
 		write_file(sdir()+"/assign/"+a.inst, best)
+		podon[a.pod.name+"@"+best] = podon[a.pod.name+"@"+best] + 1
 		load[best] = load[best] + 1
 		used[best] = used[best] + need
 		moves = moves + 1
@@ -183,7 +200,7 @@ func node_view() (r) {
 			out = out + ","
 		}
 		first = false
-		out = out + "{\"name\":" + json_quote(n.name) + ",\"state\":\"" + st + "\",\"instances\":" + str(len(n.instances)) + ",\"mem_capacity\":" + str(n.mem_capacity) + ",\"last_seen_ms\":" + str(now-n.at) + "}"
+		out = out + "{\"name\":" + json_quote(n.name) + ",\"state\":\"" + st + "\",\"instances\":" + str(len(n.instances)) + ",\"mem_capacity\":" + str(n.mem_capacity) + ",\"labels\":" + json(n.labels) + ",\"last_seen_ms\":" + str(now-n.at) + "}"
 	}
 	return out + "]"
 }

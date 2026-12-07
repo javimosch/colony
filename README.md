@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.6.0 (M0–M8).** Not
+**Status: v0.7.0 (M0–M9).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,14 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## Placement (M9)
+
+Nodes carry labels: `colony node --name a --label zone=eu --label disk=ssd`.
+A pod can require labels with `"node_selector":["zone=eu"]` (all must match)
+and cap its density with `"max_per_node":1`. Replicas of one pod are spread
+across matching nodes first, then total load decides. When nothing matches,
+`reason` says which rule failed.
 
 ## Resources (M8)
 

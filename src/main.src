@@ -45,7 +45,19 @@ func local_get() (r) {
 	return json(out)
 }
 
-func run_node(name, interval, addr, svchost, memcap) {
+func flags_all(a, name) (r) {
+	out := []string{}
+	i := 0
+	for i < len(a)-1 {
+		if a[i] == name {
+			out = append(out, a[i+1])
+		}
+		i = i + 1
+	}
+	return out
+}
+
+func run_node(name, interval, addr, svchost, memcap, labels) {
 	if server_url() == "" {
 		die(90, "no_server", "COLONY_SERVER must be set for a node", "export COLONY_SERVER=http://HOST:7470")
 	}
@@ -56,7 +68,7 @@ func run_node(name, interval, addr, svchost, memcap) {
 	started := make(map[int]int)
 	for {
 		arena {
-			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, instances: local_status(name)})
+			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, labels: labels, instances: local_status(name)})
 			status, out, err := http_request("POST", server_url()+"/v1/heartbeat", auth_headers(), hb)
 			if err == "" && status == 200 {
 				beat := parse(out, Beat{})
@@ -102,7 +114,7 @@ func help_json() (r) {
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\"],\"auth\":false}," +
 		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\"],\"auth\":true}," +
 		"\"daemon\":{\"args\":[\"start|stop|status\"],\"flags\":[\"--host <h>\",\"--port <p>\"],\"auth\":false}," +
-		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\",\"--mem-capacity <size>\"],\"auth\":true}," +
+		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\",\"--mem-capacity <size>\",\"--label <k=v> (repeatable)\"],\"auth\":true}," +
 		"\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
 		"\"help-json\":{\"args\":[],\"flags\":[],\"auth\":false}," +
 		"\"version\":{\"args\":[],\"flags\":[\"--json\"],\"auth\":false}}," +
@@ -294,7 +306,13 @@ func main() {
 				die(85, "invalid_value", "--mem-capacity must be like 4G", "colony node --name n1 --mem-capacity 4G")
 			}
 		}
-		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc)
+		labels := flags_all(a, "--label")
+		for _, l := range labels {
+			if !valid_label(l) {
+				die(85, "invalid_value", "--label must be key=value", "colony node --name n1 --label zone=eu")
+			}
+		}
+		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc, labels)
 	} else if c == "agent" {
 		interval := parse_int(flag(a, "--interval", "200"))
 		if has_arg(a, "--once") {

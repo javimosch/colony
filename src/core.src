@@ -20,6 +20,8 @@ type Pod struct {
 	kind string
 	backoff_limit int
 	every_s int
+	node_selector []string
+	max_per_node int
 }
 
 type Inst struct {
@@ -64,6 +66,7 @@ type NodeStatus struct {
 	addr string
 	at int
 	mem_capacity int
+	labels []string
 	instances []Inst
 }
 
@@ -224,6 +227,14 @@ func check_pod(raw) (r) {
 	}
 	if p.mem != "" && mem_bytes(p.mem) <= 0 {
 		return "mem must be bytes or a number with K, M or G (e.g. 256M)"
+	}
+	for _, l := range p.node_selector {
+		if !valid_label(l) {
+			return "node_selector entries are key=value ([a-z0-9-.] on both sides)"
+		}
+	}
+	if p.max_per_node < 0 {
+		return "max_per_node must be >= 0 (0 = no limit)"
 	}
 	if p.replicas > 1000 {
 		return "replicas must be <= 1000"
@@ -802,4 +813,34 @@ func host_mem() (r) {
 		}
 	}
 	return 0
+}
+
+func valid_label(l) (r) {
+	i := index(l, "=")
+	if i <= 0 || i == len(l)-1 || len(l) > 128 {
+		return false
+	}
+	ok := "abcdefghijklmnopqrstuvwxyz0123456789-._="
+	for _, j := range upto(len(l)) {
+		if !contains(ok, substr(l, j, j+1)) {
+			return false
+		}
+	}
+	return index(substr(l, i+1, len(l)), "=") < 0
+}
+
+// every selector entry must be one of the node's labels
+func selector_ok(sel, labels) (r) {
+	for _, want := range sel {
+		found := false
+		for _, l := range labels {
+			if l == want {
+				found = true
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
