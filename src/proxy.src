@@ -1,0 +1,79 @@
+// service proxy: one TCP listener per exposed port on each node. Backends are
+// read from $COLONY_HOME/svc/<port> on every new connection, so the heartbeat
+// loop updates them by rewriting a file, with no shared memory.
+
+func pump(src, dst, fin) {
+	for {
+		d, why := sock_read(src)
+		if why != "" || len(d) == 0 {
+			break
+		}
+		if write_bytes(dst, d) < 0 {
+			break
+		}
+	}
+	sock_shutdown(dst, "write")
+	fin <- 1
+}
+
+func proxy_conn(c, port, start) {
+	backends := []string{}
+	for _, l := range split(read_file(svc_file(port)), "\n") {
+		if trim(l) != "" {
+			backends = append(backends, trim(l))
+		}
+	}
+	b := -1
+	k := 0
+	for k < len(backends) && b < 0 {
+		hp := backends[(start+k)%len(backends)]
+		j := index(hp, ":")
+		if j > 0 {
+			b = dial(substr(hp, 0, j), parse_int(substr(hp, j+1, len(hp))))
+		}
+		k = k + 1
+	}
+	if b < 0 {
+		close(c)
+		return
+	}
+	fin := make(chan int)
+	go pump(c, b, fin)
+	go pump(b, c, fin)
+	got := <-fin
+	got = got + <-fin
+	close(b)
+	close(c)
+}
+
+func svc_file(port) (r) {
+	return home() + "/svc/" + str(port)
+}
+
+func listen_svc(host, port) {
+	s := listen_on(host, port)
+	if s < 0 {
+		eprintln("{\"error\":\"service port busy\",\"port\":" + str(port) + "}")
+		return
+	}
+	eprintln("{\"service\":" + str(port) + ",\"host\":" + json_quote(host) + "}")
+	rr := 0
+	for {
+		c := accept(s)
+		if c >= 0 {
+			go proxy_conn(c, port, rr)
+			rr = rr + 1
+		}
+	}
+}
+
+// write backend files; start a listener for each port not yet served
+func sync_services(svcs, host, started) {
+	for _, sv := range svcs {
+		write_file(svc_file(sv.port), join(sv.backends, "\n")+"\n")
+		if !has(started, sv.port) {
+			started[sv.port] = 1
+			go listen_svc(host, sv.port)
+		}
+	}
+}

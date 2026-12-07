@@ -11,6 +11,8 @@ type Pod struct {
 	probe []string
 	probe_every_ms int
 	probe_fails int
+	expose int
+	binds []string
 }
 
 type Inst struct {
@@ -21,6 +23,19 @@ type Inst struct {
 	pid int
 	restarts int
 	gen string
+	addr string
+	port int
+}
+
+type Svc struct {
+	name string
+	port int
+	backends []string
+}
+
+type Beat struct {
+	assign []Assign
+	services []Svc
 }
 
 type Assign struct {
@@ -30,6 +45,7 @@ type Assign struct {
 
 type NodeStatus struct {
 	name string
+	addr string
 	at int
 	instances []Inst
 }
@@ -56,6 +72,7 @@ func ensure_dirs() {
 	mkdir(home() + "/pods")
 	mkdir(home() + "/run")
 	mkdir(home() + "/logs")
+	mkdir(home() + "/svc")
 }
 
 func fail(msg) {
@@ -73,7 +90,7 @@ func valid_name(n) (r) {
 	}
 	ok := "abcdefghijklmnopqrstuvwxyz0123456789-"
 	for _, i := range upto(len(n)) {
-		if !contains(ok, substr(n, i, 1)) {
+		if !contains(ok, substr(n, i, i+1)) {
 			return false
 		}
 	}
@@ -101,7 +118,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe))))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds))))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -121,6 +138,17 @@ func check_pod(raw) (r) {
 	}
 	if p.net != "" && p.net != "none" && p.net != "host" {
 		return "net must be none|host"
+	}
+	if p.expose < 0 || p.expose > 65535 {
+		return "expose must be a TCP port"
+	}
+	if p.expose > 0 && p.net != "host" {
+		return "expose needs net: host (instances listen on the node's network, on $PORT)"
+	}
+	for _, b := range p.binds {
+		if index(b, ":") <= 0 || index(b, "/") != 0 {
+			return "binds entries are /host/path:/jail/path[:ro|rw]"
+		}
 	}
 	if p.replicas > 1000 {
 		return "replicas must be <= 1000"
@@ -161,7 +189,7 @@ func alive(pid) (r) {
 	if i < 0 {
 		return false
 	}
-	s := substr(st, i+2, 1)
+	s := substr(st, i+2, i+3)
 	return s != "Z" && s != "X"
 }
 
@@ -177,6 +205,13 @@ func start(p, inst) (r) {
 	c := "cell run --quiet --no-audit --hostname " + inst + " --net " + shq(p.net)
 	if p.mem != "" {
 		c = c + " --mem " + shq(p.mem)
+	}
+	for _, b := range p.binds {
+		c = c + " --bind " + shq(b)
+	}
+	port := read_int(runf(inst, "port"))
+	if port > 0 {
+		c = c + " --env-set PORT=" + str(port)
 	}
 	c = c + " --"
 	for _, a := range p.cmd {
@@ -203,6 +238,25 @@ func stop(inst) {
 	remove(runf(inst, "gen"))
 	remove(runf(inst, "pfail"))
 	remove(runf(inst, "plast"))
+	remove(runf(inst, "port"))
+}
+
+// lowest node port from 31000 not held by an instance on this node
+func free_port() (r) {
+	used := make(map[int]int)
+	for _, f := range list_dir(home() + "/run") {
+		if contains(f, ".port") {
+			used[read_int(home()+"/run/"+f)] = 1
+		}
+	}
+	p := parse_int(env("COLONY_PORT_BASE"))
+	if p <= 0 {
+		p = 31000
+	}
+	for has(used, p) {
+		p = p + 1
+	}
+	return p
 }
 
 // run the liveness probe when due; true when the failure threshold is reached.
@@ -297,6 +351,9 @@ func reconcile_list(want) (r) {
 			}
 			restarts = restarts + 1
 		}
+		if p.expose > 0 && read_int(runf(inst, "port")) == 0 {
+			write_file(runf(inst, "port"), str(free_port()))
+		}
 		np := start(p, inst)
 		write_file(runf(inst, "pid"), str(np))
 		write_file(runf(inst, "restarts"), str(restarts))
@@ -321,7 +378,7 @@ func local_status(node) (r) {
 			if alive(pid) {
 				st = "Running"
 			}
-			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts")), gen: trim(read_file(runf(inst, "gen")))})
+			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts")), gen: trim(read_file(runf(inst, "gen"))), port: read_int(runf(inst, "port"))})
 		}
 	}
 	return out
@@ -355,4 +412,21 @@ func rollout_json(insts, pods, name) (r) {
 		done = "true"
 	}
 	return "{\"pod\":" + json_quote(name) + ",\"desired\":" + str(desired) + ",\"running\":" + str(running) + ",\"updated\":" + str(updated) + ",\"complete\":" + done + "}"
+}
+
+// services: for every exposed pod, the Running instances as host:port
+func services_of(pods, insts) (r) {
+	out := []Svc{}
+	for _, p := range pods {
+		if p.expose > 0 {
+			b := []string{}
+			for _, i := range insts {
+				if i.pod == p.name && i.state == "Running" && i.port > 0 && i.addr != "" {
+					b = append(b, i.addr+":"+str(i.port))
+				}
+			}
+			out = append(out, Svc{name: p.name, port: p.expose, backends: b})
+		}
+	}
+	return out
 }

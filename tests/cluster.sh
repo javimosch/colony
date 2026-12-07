@@ -41,6 +41,6 @@ $C apply -f $T/w.json >/dev/null
 waitfor '[ "$(ls $T/a/run/*.pod 2>/dev/null | wc -l)" -eq 1 ]' && ok "scaled to 1" || ko "scaled to 1"
 $C delete w >/dev/null
 waitfor '[ -z "$(ls $T/a/run/*.pod 2>/dev/null)" ]' && ok "deleted" || ko "deleted"
-printf '{"name":"Bad!","cmd":["x"]}' > $T/bad.json; $C apply -f $T/bad.json >/dev/null 2>&1 && ko "bad spec refused" || ok "bad spec refused"
+for nm in "Bad" "aB" "a!b" "a/b"; do printf "{\"name\":\"%s\",\"cmd\":[\"x\"]}" "$nm" > $T/bad.json; $C apply -f $T/bad.json >/dev/null 2>&1 && ko "bad name $nm refused"; done; ok "bad names refused"
 
 [ $fails -eq 0 ] && echo "PASS" || { echo "$fails failed"; exit 1; }

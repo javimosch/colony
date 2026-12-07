@@ -5,7 +5,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: pre-release (`0.1.0-dev`), M1 done: multi-node cluster.** Not
+**Status: v0.1.0, the first release (M0–M3): one machine or a small cluster.** Not
 Kubernetes-compatible, no security claim. See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -28,6 +28,36 @@ A node that cannot reach the server **keeps running what it has**, so a
 partitioned node and its replacement can run the same instance at once until
 the partition heals. There is no fencing yet. Exit codes: 0 ok, 1 error,
 2 usage, 3 server unreachable.
+
+## Install
+
+Linux x86-64. colony runs every pod with [cell](https://github.com/javimosch/cell),
+which must be on `PATH` on every node.
+
+```sh
+curl -fsSL -o colony https://github.com/javimosch/colony/releases/download/v0.1.0/colony-linux-amd64
+chmod +x colony && sudo mv colony /usr/local/bin/
+# cell: see https://github.com/javimosch/cell/releases (v1.0.0)
+```
+
+The release binary is static (6.2 MB, most of it the OpenSSL that machin links
+in). `./build.sh` makes a 120 KB dynamic build.
+
+## Services (M3)
+
+```json
+{"name":"web","cmd":["python3","/app/whoami.py"],"binds":["/srv/web:/app"],
+ "replicas":4,"net":"host","expose":8080}
+```
+
+`expose` turns a pod into a service. Every node listens on that port
+(`--svc-host`, default 127.0.0.1) and spreads TCP connections round-robin
+over the pod's Running instances on **all** nodes. Instances get a node port in
+`$PORT` (from 31000, or `COLONY_PORT_BASE`) and must listen on it. A backend
+that refuses the connection is skipped. Backend lists refresh on every
+heartbeat. Exposing requires `net: host`, because a `none` jail has only its
+own loopback. `binds` maps host paths into the jail (`/host:/jail[:ro|rw]`,
+read-only by default), which is how a pod gets its code until M4 brings images.
 
 ## Lifecycle (M2)
 
@@ -78,14 +108,15 @@ colony starts from, not a finished comparison. Single run, no repetition.
 
 ## Tests
 
-`tests/local.sh`, `tests/lifecycle.sh` (probe restart, rolling update never below 2/3 Running) and `tests/cluster.sh` (server and 2 nodes on localhost:
+`tests/local.sh`, `tests/lifecycle.sh` (probe restart, rolling update never below 2/3 Running), `tests/cluster.sh` and `tests/services.sh` (round-robin locally and across 2 nodes, scale-down follows) (server and 2 nodes on localhost:
 spread, auth, node loss → reschedule, scale, delete). Each takes under 10 s.
 
 ## Limits (honest)
 - server is a single point of control: no HA, no TLS. Put it behind a TLS proxy or a private network
 - no fencing of partitioned nodes (see above)
-- pods run host binaries (cell binds /usr read-only); no OCI images yet
-- networking: loopback-only or host net; no pod overlay, no Services
+- pods run host binaries (cell binds /usr read-only) plus `binds`; no images yet (M4)
+- networking: loopback-only or host net; services are TCP only, no pod overlay (M6), service ports are not removed until the agent restarts
+- `net: host` jails share the node's network: the port isolation you would get from network namespaces is not there
 - probes are exec on the node only (no in-jail exec, no readiness gating)
 - rolling replace is per node: across nodes, updates run in parallel
 

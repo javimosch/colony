@@ -106,6 +106,7 @@ func cluster_view() (r) {
 	for _, n := range load_nodes() {
 		if node_live(n, now) {
 			for _, i := range n.instances {
+				i.addr = n.addr
 				seen[i.name] = json(i)
 			}
 		}
@@ -190,12 +191,13 @@ func handle(req) (r) {
 		n.at = now_ms()
 		write_file(sdir()+"/nodes/"+n.name+".json", json(n))
 		mine := []Assign{}
-		for _, a := range expand(load_pods_in(sdir() + "/pods")) {
+		pods := load_pods_in(sdir() + "/pods")
+		for _, a := range expand(pods) {
 			if trim(read_file(sdir()+"/assign/"+a.inst)) == n.name {
 				mine = append(mine, a)
 			}
 		}
-		return ok_json(json(mine))
+		return ok_json("{\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view())) + "}")
 	}
 	return jerr("404 Not Found", "no such route")
 }
