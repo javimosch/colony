@@ -26,10 +26,35 @@ breaks a MUST does not ship.
 | M16 | v0.14.0 | transport security | TLS on the server, per-node join tokens | done |
 | M17 | v0.15.0 | state | `export` / `import`, durable writes (fsync), restore drill test | |
 | M18 | v0.16.0 | feedback + update specs | `feedback`, `update` (verified self-update from GitHub releases) | |
-| M19 | v0.17.0 | VM pods | `runtime: spore` runs an instance as a KVM guest | |
+| M19 | v0.17.0 | OCI VM pods (spike) | `runtime: spore` + `image: nginx:1.25`: run an OCI image as a spore KVM guest (see sub-roadmap below) | |
 | M20 | v1.0.0 | 1.0 | conformance gate in CI-style test, k3s re-benchmark on a throwaway VM, docs freeze | |
+
+## Sub-roadmap: Docker-style pods and chart conversion (spore)
+
+Why: a cell jail runs on the host's `/usr`, so an OCI image (own libc, own
+filesystem) cannot run as is. A spore pod boots its own kernel, so the
+image's flattened filesystem can be the guest's root disk, which gives real
+Docker semantics. Goal: parse small and medium k3s manifests and Helm charts
+(a web app, a worker, a database with one volume) into colony pods, and report
+everything dropped. M19 is the spike; S1–S6 grow it.
+
+| # | Scope | Notes |
+|---|-------|-------|
+| S0 | spike: check spore's current code and its limits (vCPU, disk, NIC, reach list) | a go/no-go note in docs/; spore is early and has no hostile-guest review |
+| S1 | OCI pull: manifest and layers from a registry, flattened into a raw/ext4 disk cached by digest | like M4 images, no Docker daemon |
+| S2 | guest init: env and secrets, entrypoint/cmd, exit code reported back (jobs) | tiny static init in the guest |
+| S3 | guest kernel: one shared minimal bzImage, shipped or downloaded and verified | |
+| S4 | networking: virtio NIC ↔ `expose`, node port forwarded into the guest | |
+| S5 | volumes: a second disk per pod (needs spore multi-disk) | enables a one-volume database |
+| S6 | `colony convert`: k8s YAML / `helm template` output → colony pods (`runtime: spore`), with a JSON report of dropped fields | Deployment, StatefulSet (1 volume), Job, CronJob→`every_s`, Service, ConfigMap/Secret, sidecars as extra processes in the VM |
+
+Expected costs: VM pods start in the Firecracker class (~100 ms+, not 4 ms),
+each VM costs memory, and volumes need spore work. Will not convert: CRDs and
+operators, RBAC, Ingress controllers, and anything that calls the Kubernetes
+API from inside a pod.
 
 After 1.0: WireGuard mesh / pod-to-pod network (needs root on every node),
 HA control plane.
 
-Out of scope: Kubernetes API compatibility, Helm, CRDs, multi-tenant RBAC.
+Out of scope: Kubernetes API compatibility, CRDs, multi-tenant RBAC. Helm only
+through one-way `colony convert` of rendered templates (S6).
