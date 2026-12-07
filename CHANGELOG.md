@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.6.0 (2026-12-07)
+
+M8: memory-aware scheduling.
+
+- `mem` is now also a request. Nodes report `mem_capacity` (MemTotal, or
+  `colony node --mem-capacity SIZE`), shown by `colony nodes`.
+- The scheduler only places an instance where it fits. When nothing fits, the
+  instance is `Pending` with a `reason`.
+- A malformed `mem` is refused at apply (85).
+
 ## v0.5.0 (2026-12-07)
 
 M7: jobs.

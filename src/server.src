@@ -31,6 +31,17 @@ func node_live(n, now) (r) {
 
 // one scheduling pass: drop stale assignments, place unplaced instances on
 // the live node with the fewest instances
+func sched_reason(inst, why) {
+	if why == "" {
+		remove(sdir() + "/reason/" + inst)
+	} else if trim(read_file(sdir()+"/reason/"+inst)) != why {
+		write_file(sdir()+"/reason/"+inst, why)
+	}
+}
+
+// one scheduling pass: drop stale assignments, place each unplaced instance
+// on a live node where it fits (memory requests vs node capacity), choosing
+// the node with the fewest instances; record why when nothing fits
 func schedule() (r) {
 	moves := 0
 	now := now_ms()
@@ -44,36 +55,58 @@ func schedule() (r) {
 			remove(sdir() + "/assign/" + f)
 		}
 	}
+	for _, f := range list_dir(sdir() + "/reason") {
+		if !has(keep, f) {
+			remove(sdir() + "/reason/" + f)
+		}
+	}
 	load := make(map[string]int)
-	live := []string{}
+	used := make(map[string]int)
+	capm := make(map[string]int)
+	live := []NodeStatus{}
 	for _, n := range load_nodes() {
 		if node_live(n, now) {
-			live = append(live, n.name)
+			live = append(live, n)
 			load[n.name] = 0
+			used[n.name] = 0
+			capm[n.name] = n.mem_capacity
 		}
 	}
 	for _, a := range want {
 		cur := trim(read_file(sdir() + "/assign/" + a.inst))
 		if cur != "" && has(load, cur) {
 			load[cur] = load[cur] + 1
+			used[cur] = used[cur] + mem_bytes(a.pod.mem)
 		}
-	}
-	if len(live) == 0 {
-		return 0
 	}
 	for _, a := range want {
 		cur := trim(read_file(sdir() + "/assign/" + a.inst))
 		if cur != "" && has(load, cur) {
+			sched_reason(a.inst, "")
 			continue
 		}
-		best := live[0]
-		for _, cand := range live {
-			if load[cand] < load[best] {
-				best = cand
+		if len(live) == 0 {
+			sched_reason(a.inst, "no Ready node")
+			continue
+		}
+		need := mem_bytes(a.pod.mem)
+		best := ""
+		for _, n := range live {
+			if capm[n.name] > 0 && used[n.name]+need > capm[n.name] {
+				continue
+			}
+			if best == "" || load[n.name] < load[best] {
+				best = n.name
 			}
 		}
+		if best == "" {
+			sched_reason(a.inst, "no node has "+a.pod.mem+" of memory free")
+			continue
+		}
+		sched_reason(a.inst, "")
 		write_file(sdir()+"/assign/"+a.inst, best)
 		load[best] = load[best] + 1
+		used[best] = used[best] + need
 		moves = moves + 1
 	}
 	return moves
@@ -124,7 +157,7 @@ func cluster_view() (r) {
 	out := []Inst{}
 	for _, a := range expand(load_pods_in(sdir() + "/pods")) {
 		node := trim(read_file(sdir() + "/assign/" + a.inst))
-		i := Inst{name: a.inst, pod: a.pod.name, node: node, state: "Pending"}
+		i := Inst{name: a.inst, pod: a.pod.name, node: node, state: "Pending", reason: trim(read_file(sdir() + "/reason/" + a.inst))}
 		if has(seen, a.inst) {
 			rep := parse(seen[a.inst], Inst{})
 			if rep.node == node {
@@ -150,7 +183,7 @@ func node_view() (r) {
 			out = out + ","
 		}
 		first = false
-		out = out + "{\"name\":" + json_quote(n.name) + ",\"state\":\"" + st + "\",\"instances\":" + str(len(n.instances)) + ",\"last_seen_ms\":" + str(now-n.at) + "}"
+		out = out + "{\"name\":" + json_quote(n.name) + ",\"state\":\"" + st + "\",\"instances\":" + str(len(n.instances)) + ",\"mem_capacity\":" + str(n.mem_capacity) + ",\"last_seen_ms\":" + str(now-n.at) + "}"
 	}
 	return out + "]"
 }
@@ -256,6 +289,7 @@ func run_server(host, port) {
 	mkdir(sdir() + "/pods")
 	mkdir(sdir() + "/nodes")
 	mkdir(sdir() + "/assign")
+	mkdir(sdir() + "/reason")
 	mkdir(sdir() + "/secrets")
 	system("chmod 700 " + shq(sdir()+"/secrets"))
 	harden(1048576, 10000)

@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.5.0 (M0–M7).** Not
+**Status: v0.6.0 (M0–M8).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,16 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## Resources (M8)
+
+A pod's `mem` (for example `"256M"`) is both its cgroup memory cap and its
+**request**. Each node reports a memory capacity, its `MemTotal` by default or
+`colony node --mem-capacity 4G`. The scheduler places an instance only on a node
+where the requests already placed there plus this one fit, then picks the node
+with the fewest instances. When no node fits, the instance stays `Pending` with
+`reason: no node has 256M of memory free` and is placed as soon as room appears.
+Pods without `mem` request nothing. CPU is not scheduled.
 
 ## Jobs (M7)
 

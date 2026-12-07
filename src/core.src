@@ -63,6 +63,7 @@ type NodeStatus struct {
 	name string
 	addr string
 	at int
+	mem_capacity int
 	instances []Inst
 }
 
@@ -220,6 +221,9 @@ func check_pod(raw) (r) {
 	}
 	if p.every_s < 0 || (p.every_s > 0 && p.kind != "job") {
 		return "every_s is for kind: job (seconds between successful runs)"
+	}
+	if p.mem != "" && mem_bytes(p.mem) <= 0 {
+		return "mem must be bytes or a number with K, M or G (e.g. 256M)"
 	}
 	if p.replicas > 1000 {
 		return "replicas must be <= 1000"
@@ -757,4 +761,45 @@ func job_should_run(p, inst, now) (r) {
 		}
 	}
 	return false
+}
+
+// "256M" -> bytes; 0 when empty, -1 when malformed
+func mem_bytes(m) (r) {
+	if m == "" {
+		return 0
+	}
+	mult := 1
+	u := substr(m, len(m)-1, len(m))
+	num := m
+	if u == "K" || u == "k" {
+		mult = 1024
+	} else if u == "M" || u == "m" {
+		mult = 1048576
+	} else if u == "G" || u == "g" {
+		mult = 1073741824
+	}
+	if mult > 1 {
+		num = substr(m, 0, len(m)-1)
+	}
+	ok := "0123456789"
+	if len(num) == 0 || len(num) > 12 {
+		return -1
+	}
+	for _, i := range upto(len(num)) {
+		if !contains(ok, substr(num, i, i+1)) {
+			return -1
+		}
+	}
+	return parse_int(num) * mult
+}
+
+// MemTotal of this machine in bytes
+func host_mem() (r) {
+	for _, l := range split(read_file("/proc/meminfo"), "\n") {
+		if index(l, "MemTotal:") == 0 {
+			f := split(trim(substr(l, 9, len(l))), " ")
+			return parse_int(f[0]) * 1024
+		}
+	}
+	return 0
 }
