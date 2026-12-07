@@ -307,6 +307,13 @@ func handle(req) (r) {
 		}
 		return ok_json("{\"ok\":true,\"node\":" + json_quote(nm) + ",\"action\":" + json_quote(act) + ",\"evicted\":" + str(moved) + "}")
 	}
+	if req.method == "GET" && index(req.path, "/v1/logs/") == 0 {
+		inst := param(path_of(req.path), "/v1/logs/")
+		if !valid_name(inst) {
+			return jerr("400 Bad Request", "bad instance name")
+		}
+		return proxy_logs(inst, query(req, "tail"))
+	}
 	if req.method == "GET" && index(req.path, "/v1/events") == 0 {
 		pre := ""
 		if len(req.path) > 11 {
@@ -396,4 +403,57 @@ func run_server(host, port) {
 		conn := accept(srv)
 		go machweb_handle(conn, handle)
 	}
+}
+
+// the node agent's own small API: logs only, token-guarded
+func node_handle(req) (r) {
+	if req.path == "/_health" {
+		return ok_json("{\"ok\":true,\"service\":\"colony-node\",\"pid\":" + str(my_pid()) + "}")
+	}
+	if !authed(req) {
+		return jerr("401 Unauthorized", "missing or wrong bearer token")
+	}
+	if req.method == "GET" && index(req.path, "/v1/logs/") == 0 {
+		inst := param(path_of(req.path), "/v1/logs/")
+		if !valid_name(inst) {
+			return jerr("400 Bad Request", "bad instance name")
+		}
+		if file_size(home()+"/logs/"+inst+".log") < 0 {
+			return jerr("404 Not Found", "no log for "+inst+" on this node")
+		}
+		return ok_text(log_tail(inst, tail_param(query(req, "tail"))))
+	}
+	return jerr("404 Not Found", "no such route")
+}
+
+func node_api(host, port) {
+	srv := listen_on(host, port)
+	if srv < 0 {
+		eprintln("{\"node_api\":\"cannot listen on " + host + ":" + str(port) + "\"}")
+		return
+	}
+	for {
+		conn := accept(srv)
+		go machweb_handle(conn, node_handle)
+	}
+}
+
+// server side of `colony logs`: find the node that runs the instance, ask it
+func proxy_logs(inst, q) (r) {
+	nm := trim(read_file(sdir() + "/assign/" + inst))
+	if nm == "" {
+		return jerr("404 Not Found", "instance "+inst+" is not assigned to any node")
+	}
+	n := parse(read_file(sdir()+"/nodes/"+nm+".json"), NodeStatus{})
+	if n.api_port <= 0 {
+		return jerr("404 Not Found", "node "+nm+" does not serve logs (older agent)")
+	}
+	st, out, err := http_request("GET", "http://"+n.addr+":"+str(n.api_port)+"/v1/logs/"+inst+"?tail="+str(tail_param(q)), []string{"Authorization: Bearer " + token()}, "")
+	if err != "" {
+		return jerr("502 Bad Gateway", "node "+nm+" unreachable: "+err)
+	}
+	if st != 200 {
+		return jerr("404 Not Found", "node "+nm+" has no log for "+inst)
+	}
+	return ok_text(out)
 }

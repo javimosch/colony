@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.12.0 (2026-12-07)
+
+M14: remote logs. Node agents serve a token-guarded log API
+(`--api-port`, default 7471); `colony logs INSTANCE [--tail N]` goes through
+the server when `COLONY_SERVER` is set.
+
 ## v0.11.0 (2026-12-07)
 
 M13: events. `colony events [PREFIX]` / `GET /v1/events/PREFIX`, recorded by

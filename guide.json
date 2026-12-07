@@ -34,7 +34,6 @@
     "get": "every instance as JSON: name, pod, node, state, pid, restarts, gen, port, reason",
     "rollout NAME": "desired / running / updated / complete for one pod",
     "delete NAME": "remove a pod; its instances are stopped",
-    "logs INSTANCE": "an instance's log on this machine",
     "agent [--once] [--interval MS] [--svc-host IP]": "local-mode reconcile loop",
     "node --name N [--addr IP] [--svc-host IP] [--interval MS]": "cluster node agent (needs COLONY_SERVER, COLONY_TOKEN)",
     "nodes": "cluster nodes with state and last heartbeat",
@@ -45,7 +44,8 @@
     "daemon start|stop|status [--host H] [--port P]": "run serve in the background; stop signals only a server it started (verified through /_health)",
     "secret set NAME | secret delete NAME | secret list": "manage secrets; set reads the value from stdin",
     "cordon|uncordon|drain NODE": "node maintenance against COLONY_SERVER; drain = cordon + reschedule the node's instances",
-    "events [PREFIX]": "last 200 cluster events (JSON array), optionally filtered by object prefix; the first thing to read when something is Pending or flapping"
+    "events [PREFIX]": "last 200 cluster events (JSON array), optionally filtered by object prefix; the first thing to read when something is Pending or flapping",
+    "logs INSTANCE [--tail N]": "instance log; local file, or through the server and the node's API when COLONY_SERVER is set"
   },
   "examples": [
     {
@@ -79,7 +79,8 @@
     "the server has no TLS: keep it on a private network or behind a TLS proxy",
     "daemon status exits 3 when the server is not running (cli-daemon-spec), not an error range",
     "secrets travel in clear between server and nodes until TLS (M16): keep the server on a private network",
-    "mem is both the cgroup cap and the scheduling request; pods without mem request nothing and can overcommit a node"
+    "mem is both the cgroup cap and the scheduling request; pods without mem request nothing and can overcommit a node",
+    "remote logs need the server to reach each node at --addr:--api-port (default 7471)"
   ],
   "see_also": [
     "https://javimosch.github.io/colony/",

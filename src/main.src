@@ -57,7 +57,10 @@ func flags_all(a, name) (r) {
 	return out
 }
 
-func run_node(name, interval, addr, svchost, memcap, labels) {
+func run_node(name, interval, addr, svchost, memcap, labels, apiport) {
+	if apiport > 0 {
+		go node_api(addr, apiport)
+	}
 	if server_url() == "" {
 		die(90, "no_server", "COLONY_SERVER must be set for a node", "export COLONY_SERVER=http://HOST:7470")
 	}
@@ -68,7 +71,7 @@ func run_node(name, interval, addr, svchost, memcap, labels) {
 	started := make(map[int]int)
 	for {
 		arena {
-			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, labels: labels, instances: local_status(name)})
+			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, labels: labels, api_port: apiport, instances: local_status(name)})
 			status, out, err := http_request("POST", server_url()+"/v1/heartbeat", auth_headers(), hb)
 			if err == "" && status == 200 {
 				beat := parse(out, Beat{})
@@ -118,7 +121,7 @@ func help_json() (r) {
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\"],\"auth\":false}," +
 		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\"],\"auth\":true}," +
 		"\"daemon\":{\"args\":[\"start|stop|status\"],\"flags\":[\"--host <h>\",\"--port <p>\"],\"auth\":false}," +
-		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\",\"--mem-capacity <size>\",\"--label <k=v> (repeatable)\"],\"auth\":true}," +
+		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\",\"--mem-capacity <size>\",\"--label <k=v> (repeatable)\",\"--api-port <p> (default 7471, 0 = off)\"],\"auth\":true}," +
 		"\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
 		"\"help-json\":{\"args\":[],\"flags\":[],\"auth\":false}," +
 		"\"version\":{\"args\":[],\"flags\":[\"--json\"],\"auth\":false}}," +
@@ -301,6 +304,10 @@ func main() {
 		if len(a) < 3 || !valid_name(a[2]) {
 			die(80, "invalid_arguments", "logs needs an INSTANCE name", "colony get")
 		}
+		if remote {
+			print(api("GET", "/v1/logs/"+a[2]+"?tail="+flag(a, "--tail", "200"), ""))
+			exit(0)
+		}
 		lp := home() + "/logs/" + a[2] + ".log"
 		if file_size(lp) < 0 {
 			die(92, "not_found", "no log for "+a[2]+" on this machine", "run colony logs on the node that runs it")
@@ -336,7 +343,7 @@ func main() {
 				die(85, "invalid_value", "--label must be key=value", "colony node --name n1 --label zone=eu")
 			}
 		}
-		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc, labels)
+		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc, labels, parse_int(flag(a, "--api-port", "7471")))
 	} else if c == "agent" {
 		interval := parse_int(flag(a, "--interval", "200"))
 		if has_arg(a, "--once") {

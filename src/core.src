@@ -69,6 +69,7 @@ type NodeStatus struct {
 	at int
 	mem_capacity int
 	labels []string
+	api_port int
 	instances []Inst
 }
 
@@ -906,4 +907,34 @@ func read_events(dir, prefix, n) (r) {
 		out = out[len(out)-n:]
 	}
 	return "[" + join(out, ",") + "]"
+}
+
+// last n lines of an instance's log ("" when there is none)
+func log_tail(inst, n) (r) {
+	lp := home() + "/logs/" + inst + ".log"
+	if file_size(lp) < 0 {
+		return ""
+	}
+	_, out, _ := exec("tail -n " + str(n) + " " + shq(lp))
+	return out
+}
+
+func tail_param(q) (r) {
+	n := 200
+	if q != "" {
+		n = parse_int(q)
+	}
+	if n <= 0 || n > 10000 {
+		n = 200
+	}
+	return n
+}
+
+// the path without its query string
+func path_of(p) (r) {
+	i := index(p, "?")
+	if i < 0 {
+		return p
+	}
+	return substr(p, 0, i)
 }
