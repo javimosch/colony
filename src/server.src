@@ -169,6 +169,13 @@ func handle(req) (r) {
 		}
 		return ok_json("{\"deleted\":" + json_quote(name) + "}")
 	}
+	if req.method == "GET" && index(req.path, "/v1/rollout/") == 0 {
+		out := rollout_json(cluster_view(), load_pods_in(sdir()+"/pods"), param(req.path, "/v1/rollout/"))
+		if out == "" {
+			return jerr("404 Not Found", "no such pod")
+		}
+		return ok_json(out)
+	}
 	if req.method == "GET" && req.path == "/v1/nodes" {
 		return ok_json(node_view())
 	}

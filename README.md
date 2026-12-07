@@ -29,6 +29,21 @@ partitioned node and its replacement can run the same instance at once until
 the partition heals. There is no fencing yet. Exit codes: 0 ok, 1 error,
 2 usage, 3 server unreachable.
 
+## Lifecycle (M2)
+
+- **Liveness probe**: `"probe": ["curl","-sf","localhost:8080/health"]` is run
+  on the node, outside the jail, every `probe_every_ms` (default 2000) with a
+  2 s timeout. After `probe_fails` failures in a row (default 3), the instance
+  is killed and restarted under the normal backoff.
+- **Rolling replace**: every instance records the spec generation it started
+  from (a CRC-32 of cmd/net/mem/restart/probe). When the spec changes, each node
+  replaces one out-of-date instance of a pod at a time, and only while all its
+  other instances of that pod are Running. `colony rollout NAME` reports
+  `{desired, running, updated, complete}`. A replaced instance gets SIGTERM and
+  a grace period, so with `net: host` its successor may fail to bind the port
+  for a moment; the crash backoff retries it. Changing only `replicas` scales
+  without restarting anything.
+
 ## Local mode (M0)
 
 ```sh
@@ -63,7 +78,7 @@ colony starts from, not a finished comparison. Single run, no repetition.
 
 ## Tests
 
-`tests/local.sh` and `tests/cluster.sh` (server and 2 nodes on localhost:
+`tests/local.sh`, `tests/lifecycle.sh` (probe restart, rolling update never below 2/3 Running) and `tests/cluster.sh` (server and 2 nodes on localhost:
 spread, auth, node loss → reschedule, scale, delete). Each takes under 10 s.
 
 ## Limits (honest)
@@ -71,7 +86,8 @@ spread, auth, node loss → reschedule, scale, delete). Each takes under 10 s.
 - no fencing of partitioned nodes (see above)
 - pods run host binaries (cell binds /usr read-only); no OCI images yet
 - networking: loopback-only or host net; no pod overlay, no Services
-- no readiness/liveness probes
+- probes are exec on the node only (no in-jail exec, no readiness gating)
+- rolling replace is per node: across nodes, updates run in parallel
 
 ## Next
 See [ROADMAP](ROADMAP.md).

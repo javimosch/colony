@@ -8,6 +8,9 @@ type Pod struct {
 	restart string
 	net string
 	mem string
+	probe []string
+	probe_every_ms int
+	probe_fails int
 }
 
 type Inst struct {
@@ -17,6 +20,7 @@ type Inst struct {
 	state string
 	pid int
 	restarts int
+	gen string
 }
 
 type Assign struct {
@@ -86,7 +90,18 @@ func norm_pod(p) (r) {
 	if p.net == "" {
 		p.net = "none"
 	}
+	if p.probe_every_ms <= 0 {
+		p.probe_every_ms = 2000
+	}
+	if p.probe_fails <= 0 {
+		p.probe_fails = 3
+	}
 	return p
+}
+
+// spec generation: a checksum of what an instance is started from
+func gen_of(p) (r) {
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe))))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -185,6 +200,34 @@ func stop(inst) {
 	remove(runf(inst, "restarts"))
 	remove(runf(inst, "last"))
 	remove(runf(inst, "pod"))
+	remove(runf(inst, "gen"))
+	remove(runf(inst, "pfail"))
+	remove(runf(inst, "plast"))
+}
+
+// run the liveness probe when due; true when the failure threshold is reached.
+// The probe runs on the node (outside the jail), bounded to 2 s.
+func probe_failed(p, inst, now) (r) {
+	if now-read_int(runf(inst, "plast")) < p.probe_every_ms {
+		return false
+	}
+	write_file(runf(inst, "plast"), str(now))
+	c := "timeout 2"
+	for _, x := range p.probe {
+		c = c + " " + shq(x)
+	}
+	if system(c+" >/dev/null 2>&1") == 0 {
+		remove(runf(inst, "pfail"))
+		return false
+	}
+	n := read_int(runf(inst, "pfail")) + 1
+	write_file(runf(inst, "pfail"), str(n))
+	if n >= p.probe_fails {
+		eprintln("{\"probe\":\"failed\",\"instance\":" + json_quote(inst) + "}")
+		remove(runf(inst, "pfail"))
+		return true
+	}
+	return false
 }
 
 func backoff_ms(restarts) (r) {
@@ -217,11 +260,31 @@ func reconcile_list(want) (r) {
 		}
 	}
 	now := now_ms()
+	// rolling replace: per pod, replace at most one out-of-date instance per
+	// pass, and only while every instance of that pod here is Running
+	busy := make(map[string]int)
+	for _, a := range want {
+		if !alive(read_int(runf(a.inst, "pid"))) {
+			busy[a.pod.name] = 1
+		}
+	}
+	for _, a := range want {
+		pid := read_int(runf(a.inst, "pid"))
+		if alive(pid) && trim(read_file(runf(a.inst, "gen"))) != gen_of(a.pod) && !has(busy, a.pod.name) {
+			stop(a.inst)
+			busy[a.pod.name] = 1
+			actions = actions + 1
+		}
+	}
 	for _, a := range want {
 		inst := a.inst
 		p := a.pod
 		pid := read_int(runf(inst, "pid"))
 		if alive(pid) {
+			if len(p.probe) > 0 && probe_failed(p, inst, now) {
+				system("kill -TERM " + str(pid) + " 2>/dev/null")
+				actions = actions + 1
+			}
 			continue
 		}
 		restarts := read_int(runf(inst, "restarts"))
@@ -239,6 +302,9 @@ func reconcile_list(want) (r) {
 		write_file(runf(inst, "restarts"), str(restarts))
 		write_file(runf(inst, "last"), str(now))
 		write_file(runf(inst, "pod"), p.name)
+		write_file(runf(inst, "gen"), gen_of(p))
+		remove(runf(inst, "pfail"))
+		write_file(runf(inst, "plast"), str(now))
 		actions = actions + 1
 	}
 	return actions
@@ -255,8 +321,38 @@ func local_status(node) (r) {
 			if alive(pid) {
 				st = "Running"
 			}
-			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts"))})
+			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts")), gen: trim(read_file(runf(inst, "gen")))})
 		}
 	}
 	return out
+}
+
+// rollout status of one pod: how many instances run the current spec
+func rollout_json(insts, pods, name) (r) {
+	want := ""
+	desired := 0
+	for _, p := range pods {
+		if p.name == name {
+			want = gen_of(p)
+			desired = p.replicas
+		}
+	}
+	if want == "" {
+		return ""
+	}
+	updated := 0
+	running := 0
+	for _, i := range insts {
+		if i.pod == name && i.state == "Running" {
+			running = running + 1
+			if i.gen == want {
+				updated = updated + 1
+			}
+		}
+	}
+	done := "false"
+	if updated == desired && running == desired {
+		done = "true"
+	}
+	return "{\"pod\":" + json_quote(name) + ",\"desired\":" + str(desired) + ",\"running\":" + str(running) + ",\"updated\":" + str(updated) + ",\"complete\":" + done + "}"
 }

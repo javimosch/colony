@@ -87,9 +87,11 @@ func usage() {
 	println("  colony nodes                            cluster nodes as JSON")
 	println("")
 	println("both (remote when COLONY_SERVER is set, else local):")
-	println("  colony apply -f pod.json   declare a pod: name, cmd[], replicas, restart always|never, net none|host, mem")
+	println("  colony apply -f pod.json   declare a pod: name, cmd[], replicas, restart always|never, net none|host, mem,")
+	println("                             probe[] (liveness cmd run on the node), probe_every_ms, probe_fails")
 	println("  colony delete NAME         remove a pod")
 	println("  colony get                 instances as JSON")
+	println("  colony rollout NAME        how many instances run the current spec")
 	println("  colony logs INSTANCE       print an instance log (on this machine)")
 	println("")
 	println("exit codes: 0 ok, 1 error, 2 usage, 3 server unreachable")
@@ -137,6 +139,19 @@ func main() {
 			println(api("GET", "/v1/pods", ""))
 		} else {
 			println(local_get())
+		}
+	} else if c == "rollout" {
+		if len(a) < 3 || !valid_name(a[2]) {
+			fail("usage: colony rollout NAME")
+		}
+		if remote {
+			println(api("GET", "/v1/rollout/"+a[2], ""))
+		} else {
+			out := rollout_json(parse(local_get(), []Inst{}), load_pods_in(home()+"/pods"), a[2])
+			if out == "" {
+				fail("no such pod: " + a[2])
+			}
+			println(out)
 		}
 	} else if c == "nodes" {
 		if !remote {
