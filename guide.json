@@ -28,7 +28,8 @@
     "labels": "nodes declare --label k=v; pods pick nodes with node_selector [\"k=v\"] and limit density with max_per_node; replicas spread across nodes first",
     "readiness": "ready: [cmd] gates traffic and rolling updates (instance stays Running, ready:false); probe: [cmd] is liveness and restarts",
     "discovery": "pods get COLONY_SVC_<NAME>=host:port for services known at start (no DNS; refreshed only on restart)",
-    "metrics": "GET /metrics on the server, Prometheus text, bearer token required"
+    "metrics": "GET /metrics on the server, Prometheus text, bearer token required",
+    "runtime": "cell (default, a 4 ms jail on the host kernel) or spore (spike: a KVM guest with its own kernel; jobs and workers only, ~5 s boot with a distro kernel)"
   },
   "commands": {
     "apply -f FILE": "declare or update a pod",

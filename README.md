@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.16.0 (M0–M18).** Not
+**Status: v0.17.0 (M0–M19).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,21 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## VM pods with spore (M19, spike)
+
+```json
+{"name":"vm","kind":"job","runtime":"spore","kernel":"/srv/vmlinuz","initrd":"/srv/colony-initrd.gz","mem":"256M","cmd":["sh","-c","uname -r"]}
+```
+
+`runtime: "spore"` runs the pod in its own KVM guest through
+[spore](https://github.com/javimosch/spore) (`COLONY_SPORE` names the binary).
+Build the initrd from a static busybox with `guest/mkguest.sh BUSYBOX OUT.gz`.
+This is a spike. It supports `cmd`, `env`, `mem`, `kind` and `every_s`, and
+refuses `expose`, `secrets`, `binds` and `image`. A guest took about 5 s to
+start with a stock Ubuntu kernel. The findings and the go/no-go are in
+[docs/spore-spike.md](docs/spore-spike.md): go for jobs and workers, no-go for
+services until spore accepts incoming connections.
 
 ## Feedback, update, install (M18)
 

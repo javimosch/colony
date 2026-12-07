@@ -23,6 +23,9 @@ type Pod struct {
 	node_selector []string
 	max_per_node int
 	ready []string
+	runtime string
+	kernel string
+	initrd string
 }
 
 type Inst struct {
@@ -168,7 +171,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p))))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd)))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -236,6 +239,17 @@ func check_pod(raw) (r) {
 			return "node_selector entries are key=value ([a-z0-9-.] on both sides)"
 		}
 	}
+	if p.runtime != "" && p.runtime != "cell" && p.runtime != "spore" {
+		return "runtime must be cell or spore"
+	}
+	if p.runtime == "spore" {
+		if p.kernel == "" || p.initrd == "" {
+			return "runtime spore needs kernel and initrd (host paths)"
+		}
+		if p.expose > 0 || len(p.secrets) > 0 || len(p.binds) > 0 || p.image != "" {
+			return "runtime spore (spike) supports cmd, env, mem, kind, every_s only: no expose, secrets, binds or image yet"
+		}
+	}
 	if len(p.ready) > 0 && p.kind == "job" {
 		return "ready is for services, not jobs"
 	}
@@ -299,6 +313,9 @@ func start(p, inst) (r) {
 		write_file(runf(inst, "ready"), "1")
 	} else {
 		remove(runf(inst, "ready"))
+	}
+	if p.runtime == "spore" {
+		return start_spore(p, inst)
 	}
 	c := "cell run --quiet --no-audit --hostname " + inst + " --net " + shq(p.net) + " --status-file " + shq(runf(inst, "status"))
 	if p.mem != "" {
@@ -761,7 +778,15 @@ func secret_names() (r) {
 func last_exit(inst) (r) {
 	st := read_file(runf(inst, "status"))
 	if st == "" {
-		return -1
+		rep := read_file(runf(inst, "report"))
+		if rep == "" {
+			return -1
+		}
+		v, _ := json_get(rep, ".status")
+		if v == "\"ok\"" {
+			return 0
+		}
+		return 1
 	}
 	v, e := json_get(st, ".exit_code")
 	if e != "" {
@@ -959,4 +984,40 @@ func reap_stopping(now) {
 			system("kill -KILL " + str(pid) + " 2>/dev/null")
 		}
 	}
+}
+
+// runtime spore (M19 spike): the pod runs in its own KVM guest. The guest's
+// /init reads colony.cmd (base64 shell) from the kernel command line, prints
+// COLONY-EXIT <code> and reboots; spore succeeds only if that line says 0.
+func start_spore(p, inst) (r) {
+	remove(runf(inst, "report"))
+	sc := ""
+	for _, e := range p.env {
+		sc = sc + "export " + env_key(e) + "=" + shq(env_val(e)) + "; "
+	}
+	q := ""
+	for _, a := range p.cmd {
+		q = q + " " + shq(a)
+	}
+	sc = sc + "exec" + q
+	write_file(runf(inst, "expect"), "COLONY-EXIT 0\n")
+	ram := 512
+	if p.mem != "" {
+		ram = mem_bytes(p.mem) / 1048576
+	}
+	tmo := "none"
+	if p.kind == "job" {
+		tmo = "600000"
+	}
+	bin := env("COLONY_SPORE")
+	if bin == "" {
+		bin = "spore"
+	}
+	c := shq(bin) + " " + shq(p.kernel) + " --initrd " + shq(p.initrd) + " --cmdline " + shq("console=ttyS0 reboot=k panic=-1 quiet colony.cmd="+base64_encode(sc)) + " --ram-mib " + str(ram) + " --timeout-ms " + tmo + " --expect-file " + shq(runf(inst, "expect")) + " --report " + shq(runf(inst, "report"))
+	log := home() + "/logs/" + inst + ".log"
+	code, out, _ := exec(c + " >>" + shq(log) + " 2>&1 </dev/null & echo $!")
+	if code != 0 {
+		return -1
+	}
+	return parse_int(trim(out))
 }

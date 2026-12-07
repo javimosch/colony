@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.17.0 (2026-12-07)
+
+M19: the spore spike (sub-roadmap S0).
+
+- `runtime: "spore"` with `kernel` and `initrd`: a pod runs in its own KVM
+  guest; jobs map the guest's exit to Succeeded or Failed.
+- `guest/init` and `guest/mkguest.sh` build the guest initramfs.
+- docs/spore-spike.md: measurements (about 5 s per guest with a distro kernel)
+  and the go/no-go for the rest of the sub-roadmap.
+
 ## v0.16.0 (2026-12-07)
 
 M18: the feedback and update specs.

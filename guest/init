@@ -1,0 +1,12 @@
+#!/bin/sh
+# colony guest init: the pod command comes base64-encoded in colony.cmd= on the kernel cmdline
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+for w in $(cat /proc/cmdline); do
+  case "$w" in colony.cmd=*) c=$(echo "${w#colony.cmd=}" | base64 -d) ;; esac
+done
+echo COLONY-START
+sh -c "$c"
+echo "COLONY-EXIT $?"
+reboot -f
