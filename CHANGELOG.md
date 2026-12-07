@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.10.0 (2026-12-07)
+
+M12: service discovery through `COLONY_SVC_<NAME>` env vars, injected at start.
+
 ## v0.9.0 (2026-12-07)
 
 M11: readiness.

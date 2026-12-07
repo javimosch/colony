@@ -68,7 +68,29 @@ func listen_svc(host, port) {
 }
 
 // write backend files; start a listener for each port not yet served
+func svc_env_name(n) (r) {
+	lo := "abcdefghijklmnopqrstuvwxyz-."
+	up := "ABCDEFGHIJKLMNOPQRSTUVWXYZ__"
+	out := "COLONY_SVC_"
+	for _, i := range upto(len(n)) {
+		ch := substr(n, i, i+1)
+		j := index(lo, ch)
+		if j >= 0 {
+			ch = substr(up, j, j+1)
+		}
+		out = out + ch
+	}
+	return out
+}
+
 func sync_services(svcs, host, started) {
+	envs := ""
+	for _, sv := range svcs {
+		envs = envs + svc_env_name(sv.name) + "=" + host + ":" + str(sv.port) + "\n"
+	}
+	if read_file(home()+"/svcenv") != envs {
+		write_file(home()+"/svcenv", envs)
+	}
 	for _, sv := range svcs {
 		write_file(svc_file(sv.port), join(sv.backends, "\n")+"\n")
 		if !has(started, sv.port) {

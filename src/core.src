@@ -727,6 +727,12 @@ func write_env_file(p, path) (r) {
 		keys = append(keys, env_key(e))
 		body = body + env_key(e) + "=" + shq(read_file(secret_path(env_val(e)))) + "\n"
 	}
+	for _, l := range split(read_file(home()+"/svcenv"), "\n") {
+		if env_key(l) != "" {
+			keys = append(keys, env_key(l))
+			body = body + env_key(l) + "=" + shq(env_val(l)) + "\n"
+		}
+	}
 	if len(keys) > 0 {
 		system("umask 077 && : > " + shq(path))
 		write_file(path, body)

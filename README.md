@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.9.0 (M0–M11).** Not
+**Status: v0.10.0 (M0–M12).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,14 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## Service discovery (M12)
+
+Each pod starts with `COLONY_SVC_<NAME>=host:port` for every service the node
+knew at that moment (name upper-cased, `-` and `.` become `_`), e.g.
+`COLONY_SVC_MY_API=127.0.0.1:8080`. The values are fixed for the life of the
+instance; a service created later shows up after the next restart or rollout.
+No DNS.
 
 ## Readiness (M11)
 
