@@ -12,7 +12,7 @@ breaks a MUST does not ship.
 | M2 | v0.1.0 | lifecycle | exec liveness probes, spec generations, rolling replace, `rollout` | done |
 | M3 | v0.1.0 | services | round-robin TCP proxy across nodes, `$PORT`, `binds` | done |
 | M4 | v0.2.0 | images + output/guide specs | app images (tarball → content-addressed dir, mounted read-only at /app); `help-json`, typed errors, exit codes 80-119, `guide` | done |
-| M5 | v0.3.0 | daemon spec | `serve`, `GET /_health`, `daemon start/stop/status` for server and node | |
+| M5 | v0.3.0 | daemon spec | `serve`, `GET /_health`, `daemon start/stop/status` for the server (node agent: M14) | done |
 | M6 | v0.4.0 | config | `env` map, server-side secrets injected as env, never echoed by `get` | |
 | M7 | v0.5.0 | jobs | run-to-completion pods (`kind: job`, completions, exit status) and `every_s` schedules | |
 | M8 | v0.6.0 | resources | memory requests, node capacity, fit-aware scheduling, `Pending` reasons | |

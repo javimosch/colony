@@ -2,8 +2,8 @@
 # M3: a service port round-robins across instances, locally and across 2 nodes.
 set -u
 R=$(cd "$(dirname "$0")/.." && pwd); C=$R/build/colony
-T=$(mktemp -d); PIDS=""
-trap 'for p in $PIDS; do kill $p 2>/dev/null; done; sleep 0.3; pkill -f "whoami.py.*colony-stest-$$"; rm -rf "$T"' EXIT
+mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); PIDS=""
+trap 'for p in $PIDS; do kill $p 2>/dev/null; done; sleep 0.3; pkill -f "whoami.py.*colony-stest-$$"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 SP=$(( 21000 + $$ % 9000 ))
 cp $R/examples/whoami.py $T/

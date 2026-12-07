@@ -2,8 +2,8 @@
 # M1 cluster test: server + 2 nodes on localhost. Spread, node loss -> reschedule, delete.
 set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
-T=$(mktemp -d); PIDS=""
-cleanup() { for p in $PIDS; do kill $p 2>/dev/null; done; sleep 0.3; pkill -f "colony-test-$$" 2>/dev/null; rm -rf "$T"; }
+mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); PIDS=""
+cleanup() { for p in $PIDS; do kill $p 2>/dev/null; done; sleep 0.3; pkill -f "colony-test-$$" 2>/dev/null; }
 trap cleanup EXIT
 export COLONY_TOKEN=t-$$ COLONY_NODE_TIMEOUT_MS=2000
 PORT=$(( 20000 + $$ % 20000 ))
@@ -17,6 +17,10 @@ export COLONY_SERVER=http://127.0.0.1:$PORT
 waitfor "curl -sf $COLONY_SERVER/healthz >/dev/null" || ko "server up"
 COLONY_HOME=$T/a $C node --name a --interval 200 2>/dev/null & NA=$!; PIDS="$PIDS $NA"
 COLONY_HOME=$T/b $C node --name b --interval 200 2>/dev/null & NB=$!; PIDS="$PIDS $NB"
+
+# daemon stop must refuse a server it did not start (cli-daemon-spec §4)
+COLONY_HOME=$T/s $C daemon stop --port $PORT >/dev/null 2>&1; [ $? = 110 ] && ok "daemon stop refuses an unmanaged server (110)" || ko "daemon stop refusal"
+curl -sf $COLONY_SERVER/_health | grep -q '"service":"colony"' && ok "server still up, /_health open" || ko "/_health"
 
 # auth
 [ "$(COLONY_TOKEN=wrong $C get 2>/dev/null; echo $?)" = "90" ] && ok "wrong token refused" || ko "wrong token refused"

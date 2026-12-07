@@ -516,26 +516,27 @@ func ensure_image(p) (r) {
 	if file_size(dir+"/.colony-ok") >= 0 {
 		return ""
 	}
-	tmp := dir + ".tmp"
-	src := p.image
-	system("rm -rf " + shq(tmp))
+	// a fresh unpack dir per attempt; a failed attempt is left in place,
+	// never deleted recursively
+	tmp := dir + ".tmp-" + to_hex(rand_bytes(6))
 	mkdir(tmp)
+	src := p.image
 	if index(src, "/") != 0 {
-		src = tmp + ".tar.gz"
+		src = tmp + "/.colony-download.tar.gz"
 		if system("curl -fsSL --max-time 120 -o "+shq(src)+" "+shq(p.image)+" 2>/dev/null") != 0 {
 			return "image download failed: " + p.image
 		}
 	}
 	code, out, _ := exec("sha256sum " + shq(src))
 	if code != 0 || substr(out, 0, 64) != k {
-		system("rm -rf " + shq(tmp) + " " + shq(tmp+".tar.gz"))
 		return "image sha256 mismatch: " + p.image
 	}
 	if system("tar -xzf "+shq(src)+" -C "+shq(tmp)+" --no-same-owner 2>/dev/null") != 0 {
-		system("rm -rf " + shq(tmp) + " " + shq(tmp+".tar.gz"))
 		return "image is not a readable .tar.gz: " + p.image
 	}
-	remove(tmp + ".tar.gz")
+	if src != p.image {
+		remove(src)
+	}
 	write_file(tmp+"/.colony-ok", k)
 	system("mv " + shq(tmp) + " " + shq(dir))
 	return ""

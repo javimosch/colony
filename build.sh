@@ -4,6 +4,6 @@ set -eu
 cd "$(dirname "$0")"
 F=${MACHIN_SRC:-$HOME/ai/machin}/framework
 mkdir -p build
-machin encode "$F/machweb.src" "$F/json.src" src/guide_gen.src src/core.src src/server.src src/proxy.src src/main.src > colony.mfl
+machin encode "$F/machweb.src" "$F/json.src" src/guide_gen.src src/core.src src/server.src src/proxy.src src/daemon.src src/main.src > colony.mfl
 machin build colony.mfl -o build/colony
 echo "built build/colony"

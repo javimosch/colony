@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.3.0 (2026-12-07)
+
+M5: the agent-first daemon spec.
+
+- `colony serve` (alias `server`): loopback by default (127.0.0.1:7470),
+  `COLONY_HOST`/`COLONY_PORT`, the listen line on stderr.
+- `GET /_health` (open): `{"ok":true,"service":"colony","pid":N}`. `/healthz`
+  stays as an alias.
+- `colony daemon start|stop|status`: idempotent start that waits for a healthy
+  answer from the exact child it spawned, stop that verifies the PID through
+  `/_health` and refuses (110) to signal anything else, status with exit 3 when
+  stopped.
+- `serve` creates a token in `$COLONY_HOME/token` (0600) when `COLONY_TOKEN` is
+  unset; the CLI reads it from there. The server never runs without one.
+- `cli-spec-conformance` passes 34/34 checks (output, guide, daemon).
+- Tests and image unpacking no longer delete directories recursively: test
+  scratch lives under `/tmp/colony-tests`, and a failed image unpack is left in
+  place.
+
 ## v0.2.0 (2026-12-07)
 
 M4: images, and the agent-first output and guide specs.

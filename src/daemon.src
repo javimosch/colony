@@ -1,0 +1,157 @@
+// cli-daemon-spec: `serve` is the foreground control plane; `daemon
+// start|stop|status` wraps it. Identity is verified through GET /_health
+// (service + pid must match the PID file) before any signal is sent.
+
+func my_pid() (r) {
+	st := read_file("/proc/self/stat")
+	return parse_int(substr(st, 0, index(st, " ")))
+}
+
+func self_exe() (r) {
+	a0 := args()[0]
+	if !contains(a0, "/") {
+		a0 = "$(command -v " + shq(a0) + ")"
+	} else {
+		a0 = shq(a0)
+	}
+	code, out, _ := exec("readlink -f " + a0)
+	if code != 0 {
+		return "colony"
+	}
+	return trim(out)
+}
+
+// the cluster token: COLONY_TOKEN, else $COLONY_HOME/token
+func token() (r) {
+	t := env("COLONY_TOKEN")
+	if t == "" {
+		t = trim(read_file(home() + "/token"))
+	}
+	return t
+}
+
+// serve with no token: create one (CSPRNG, 192 bits) readable only by the owner
+func ensure_token() (r) {
+	t := token()
+	if t != "" {
+		return t
+	}
+	t = to_hex(rand_bytes(24))
+	system("umask 077 && : > " + shq(home()+"/token"))
+	write_file(home()+"/token", t)
+	eprintln("[serve] generated a cluster token in " + home() + "/token (mode 0600); give it to nodes as COLONY_TOKEN")
+	return t
+}
+
+func pid_file(port) (r) {
+	return home() + "/colony-" + str(port) + ".pid"
+}
+
+// GET /_health with a bounded timeout -> (http status, body, curl exit)
+func probe_health(host, port) (st, body, curl) {
+	h := host
+	if h == "0.0.0.0" || h == "::" || h == "" {
+		h = "127.0.0.1"
+	}
+	code, out, _ := exec("curl -s -m 1 -w '\\n%{http_code}' http://" + h + ":" + str(port) + "/_health")
+	lines := split(trim(out), "\n")
+	st = parse_int(lines[len(lines)-1])
+	body = ""
+	if len(lines) > 1 {
+		body = lines[0]
+	}
+	curl = code
+}
+
+func health_pid(body) (r) {
+	v, e := json_get(body, ".pid")
+	if e != "" {
+		return 0
+	}
+	return parse_int(v)
+}
+
+func is_colony(body) (r) {
+	v, e := json_get(body, ".service")
+	return e == "" && v == "\"colony\""
+}
+
+func daemon_start(host, port) {
+	st, body, _ := probe_health(host, port)
+	if (st == 200 || st == 503) && is_colony(body) {
+		println("{\"ok\":true,\"daemon\":\"already_running\",\"host\":" + json_quote(host) + ",\"port\":" + str(port) + "}")
+		exit(0)
+	}
+	if st != 0 {
+		die(100, "port_in_use", "something else answers on "+host+":"+str(port), "colony daemon start --port OTHER")
+	}
+	log := home() + "/colony-" + str(port) + ".log"
+	code, out, _ := exec(shq(self_exe()) + " serve --host " + shq(host) + " --port " + str(port) + " >>" + shq(log) + " 2>&1 </dev/null & echo $!")
+	child := parse_int(trim(out))
+	if code != 0 || child <= 1 {
+		die(110, "spawn_failed", "could not launch colony serve", "")
+	}
+	i := 0
+	for i < 50 {
+		s2, b2, _ := probe_health(host, port)
+		if s2 == 200 && is_colony(b2) && health_pid(b2) == child {
+			write_file(pid_file(port), str(child))
+			println("{\"ok\":true,\"daemon\":\"started\",\"host\":" + json_quote(host) + ",\"port\":" + str(port) + ",\"pid\":" + str(child) + ",\"log\":" + json_quote(log) + "}")
+			exit(0)
+		}
+		if !alive(child) {
+			break
+		}
+		sleep(100)
+		i = i + 1
+	}
+	if alive(child) {
+		system("kill -TERM " + str(child) + " 2>/dev/null")
+	}
+	_, tail, _ := exec("tail -n 5 " + shq(log))
+	die(100, "start_failed", "colony serve did not become healthy: "+trim(tail), "colony daemon status --port "+str(port))
+}
+
+func daemon_stop(host, port) {
+	h := host
+	if h != "127.0.0.1" && h != "localhost" && h != "0.0.0.0" && h != "::" {
+		die(80, "not_local", "daemon stop only acts on this machine", "run colony daemon stop on "+host)
+	}
+	rec := read_int(pid_file(port))
+	st, body, curl := probe_health(host, port)
+	if (st == 200 || st == 503) && is_colony(body) {
+		hp := health_pid(body)
+		if rec <= 1 || hp != rec {
+			die(110, "not_ours", "a colony server answers on port "+str(port)+" (pid "+str(hp)+") but it was not started by `colony daemon start` for this user; stop it with whatever started it", "")
+		}
+		system("kill -TERM " + str(rec) + " 2>/dev/null")
+		i := 0
+		for i < 50 && alive(rec) {
+			sleep(100)
+			i = i + 1
+		}
+		if alive(rec) {
+			die(110, "stop_timeout", "pid "+str(rec)+" did not exit within 5 s; PID file kept: "+pid_file(port), "")
+		}
+		remove(pid_file(port))
+		println("{\"ok\":true,\"daemon\":\"stopped\"}")
+		exit(0)
+	}
+	// curl exit 7 = connection refused: nothing is listening
+	if curl == 7 && (rec <= 1 || !alive(rec)) {
+		remove(pid_file(port))
+		println("{\"ok\":true,\"daemon\":\"already_stopped\"}")
+		exit(0)
+	}
+	die(110, "unverified", "cannot verify what holds port "+str(port)+" (recorded pid "+str(rec)+", PID file "+pid_file(port)+"); inspect it and stop it by hand", "")
+}
+
+func daemon_status(host, port) {
+	st, body, _ := probe_health(host, port)
+	if st == 200 && is_colony(body) {
+		println("{\"ok\":true,\"daemon\":\"running\",\"host\":" + json_quote(host) + ",\"port\":" + str(port) + ",\"pid\":" + str(health_pid(body)) + "}")
+		exit(0)
+	}
+	println("{\"ok\":true,\"daemon\":\"stopped\"}")
+	exit(3)
+}

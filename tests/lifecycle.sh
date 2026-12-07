@@ -2,8 +2,8 @@
 # M2: liveness probe restarts an unhealthy instance; spec change rolls one at a time.
 set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
-export COLONY_HOME=$(mktemp -d); unset COLONY_SERVER; T=$COLONY_HOME
-trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "colony-mtest-$$"; rm -rf "$T"' EXIT
+mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER; T=$COLONY_HOME
+trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "colony-mtest-$$"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 restarts() { $C get | grep -o "\"name\":\"$1\"[^}]*" | grep -o '"restarts":[0-9]*' | cut -d: -f2; }
 

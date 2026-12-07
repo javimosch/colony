@@ -2,8 +2,8 @@
 # M4: an image tarball is unpacked once, mounted read-only at /app, verified by sha256.
 set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
-export COLONY_HOME=$(mktemp -d); unset COLONY_SERVER; T=$COLONY_HOME
-trap 'kill $AG $HP 2>/dev/null; sleep 0.3; pkill -f "colony-itest-$$"; rm -rf "$T"' EXIT
+mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER; T=$COLONY_HOME
+trap 'kill $AG $HP 2>/dev/null; sleep 0.3; pkill -f "colony-itest-$$"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 mkdir $T/app && printf 'echo "hello from $(pwd) v1"; touch /app/x 2>/dev/null && echo WRITABLE; exec sleep 300 # colony-itest-%s\n' $$ > $T/app/run.sh
 tar -czf $T/app.tgz -C $T/app . ; SHA=$(sha256sum $T/app.tgz | cut -c1-64)

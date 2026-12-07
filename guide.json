@@ -31,18 +31,31 @@
     "delete NAME": "remove a pod; its instances are stopped",
     "logs INSTANCE": "an instance's log on this machine",
     "agent [--once] [--interval MS] [--svc-host IP]": "local-mode reconcile loop",
-    "server [--host H] [--port P]": "cluster control plane (needs COLONY_TOKEN)",
     "node --name N [--addr IP] [--svc-host IP] [--interval MS]": "cluster node agent (needs COLONY_SERVER, COLONY_TOKEN)",
     "nodes": "cluster nodes with state and last heartbeat",
     "guide [--human]": "this manual",
     "help-json": "the command catalog",
-    "version [--json]": "the colony version"
+    "version [--json]": "the colony version",
+    "serve [--host H] [--port P]": "cluster control plane in the foreground (default 127.0.0.1:7470); creates $COLONY_HOME/token if COLONY_TOKEN is unset",
+    "daemon start|stop|status [--host H] [--port P]": "run serve in the background; stop signals only a server it started (verified through /_health)"
   },
   "examples": [
-    {"goal": "run 3 replicas locally", "do": "echo '{\"name\":\"w\",\"cmd\":[\"sleep\",\"600\"],\"replicas\":3}' > w.json && colony apply -f w.json && colony agent"},
-    {"goal": "serve a packaged app on port 8080 from every node", "do": "{\"name\":\"web\",\"cmd\":[\"python3\",\"app.py\"],\"image\":\"https://example.com/web.tar.gz\",\"image_sha256\":\"<sha256>\",\"net\":\"host\",\"expose\":8080,\"replicas\":4}  (the app listens on $PORT)"},
-    {"goal": "update and wait for the rollout", "do": "colony apply -f web.json; until colony rollout web | grep -q '\"complete\":true'; do sleep 1; done"},
-    {"goal": "start a two-node cluster", "do": "COLONY_TOKEN=t colony server --host 10.0.0.1; COLONY_TOKEN=t COLONY_SERVER=http://10.0.0.1:7470 colony node --name n1 --addr 10.0.0.11"}
+    {
+      "goal": "run 3 replicas locally",
+      "do": "echo '{\"name\":\"w\",\"cmd\":[\"sleep\",\"600\"],\"replicas\":3}' > w.json && colony apply -f w.json && colony agent"
+    },
+    {
+      "goal": "serve a packaged app on port 8080 from every node",
+      "do": "{\"name\":\"web\",\"cmd\":[\"python3\",\"app.py\"],\"image\":\"https://example.com/web.tar.gz\",\"image_sha256\":\"<sha256>\",\"net\":\"host\",\"expose\":8080,\"replicas\":4}  (the app listens on $PORT)"
+    },
+    {
+      "goal": "update and wait for the rollout",
+      "do": "colony apply -f web.json; until colony rollout web | grep -q '\"complete\":true'; do sleep 1; done"
+    },
+    {
+      "goal": "start a two-node cluster",
+      "do": "colony daemon start --host 10.0.0.1; cat ~/.colony/token; COLONY_TOKEN=<token> COLONY_SERVER=http://10.0.0.1:7470 colony node --name n1 --addr 10.0.0.11"
+    }
   ],
   "gotchas": [
     "cell must be on PATH on every node; colony runs nothing without it",
@@ -51,7 +64,12 @@
     "a node cut off from the server keeps its instances running: an instance can briefly run on two nodes",
     "an image path must exist on every node that runs the pod; use a URL with image_sha256 in a cluster",
     "errors are JSON on stderr; branch on the exit code (80-89 fix the input, 90-99 precondition, 100-109 retry later, 110-119 report a bug)",
-    "the server has no TLS: keep it on a private network or behind a TLS proxy"
+    "the server has no TLS: keep it on a private network or behind a TLS proxy",
+    "daemon status exits 3 when the server is not running (cli-daemon-spec), not an error range"
   ],
-  "see_also": ["https://javimosch.github.io/colony/", "https://cli-specs.intrane.fr", "colony help-json"]
+  "see_also": [
+    "https://javimosch.github.io/colony/",
+    "https://cli-specs.intrane.fr",
+    "colony help-json"
+  ]
 }

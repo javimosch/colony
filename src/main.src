@@ -5,7 +5,7 @@ func server_url() (r) {
 }
 
 func auth_headers() (r) {
-	return []string{"Authorization: Bearer " + env("COLONY_TOKEN"), "Content-Type: application/json"}
+	return []string{"Authorization: Bearer " + token(), "Content-Type: application/json"}
 }
 
 // remote call. Errors keep the server's typed body and exit with its code;
@@ -94,14 +94,32 @@ func help_json() (r) {
 		"\"logs\":{\"args\":[\"instance\"],\"flags\":[],\"auth\":false}," +
 		"\"nodes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\"],\"auth\":false}," +
-		"\"server\":{\"args\":[],\"flags\":[\"--host <h>\",\"--port <p>\"],\"auth\":true}," +
+		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\"],\"auth\":true}," +
+		"\"daemon\":{\"args\":[\"start|stop|status\"],\"flags\":[\"--host <h>\",\"--port <p>\"],\"auth\":false}," +
 		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\"],\"auth\":true}," +
 		"\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
 		"\"help-json\":{\"args\":[],\"flags\":[],\"auth\":false}," +
 		"\"version\":{\"args\":[],\"flags\":[\"--json\"],\"auth\":false}}," +
-		"\"exit_codes\":{\"0\":\"success\",\"80\":\"invalid arguments\",\"85\":\"invalid value or spec\",\"90\":\"not authenticated (COLONY_TOKEN)\",\"92\":\"not found\",\"100\":\"server unreachable (retry)\",\"105\":\"server error\",\"110\":\"internal\"}," +
-		"\"env\":[\"COLONY_HOME\",\"COLONY_SERVER\",\"COLONY_TOKEN\",\"COLONY_NODE_TIMEOUT_MS\",\"COLONY_PORT_BASE\"]," +
+		"\"exit_codes\":{\"0\":\"success\",\"80\":\"invalid arguments\",\"85\":\"invalid value or spec\",\"90\":\"not authenticated (COLONY_TOKEN)\",\"92\":\"not found\",\"100\":\"server unreachable (retry)\",\"105\":\"server error\",\"110\":\"internal\",\"3\":\"daemon status: not running (cli-daemon-spec)\"}," +
+		"\"env\":[\"COLONY_HOME\",\"COLONY_SERVER\",\"COLONY_TOKEN\",\"COLONY_NODE_TIMEOUT_MS\",\"COLONY_PORT_BASE\",\"COLONY_HOST\",\"COLONY_PORT\"]," +
 		"\"see_also\":\"colony guide\"}"
+}
+
+// --host/--port win over COLONY_HOST/COLONY_PORT; defaults 127.0.0.1:7470
+func listen_host(a) (r) {
+	d := env("COLONY_HOST")
+	if d == "" {
+		d = "127.0.0.1"
+	}
+	return flag(a, "--host", d)
+}
+
+func listen_port(a) (r) {
+	d := env("COLONY_PORT")
+	if d == "" {
+		d = "7470"
+	}
+	return parse_int(flag(a, "--port", d))
 }
 
 func has_arg(a, x) (r) {
@@ -209,8 +227,22 @@ func main() {
 			die(92, "not_found", "no log for "+a[2]+" on this machine", "run colony logs on the node that runs it")
 		}
 		print(read_file(lp))
-	} else if c == "server" {
-		run_server(flag(a, "--host", "127.0.0.1"), parse_int(flag(a, "--port", "7470")))
+	} else if c == "serve" || c == "server" {
+		run_server(listen_host(a), listen_port(a))
+	} else if c == "daemon" {
+		sub := ""
+		if len(a) > 2 {
+			sub = a[2]
+		}
+		if sub == "start" {
+			daemon_start(listen_host(a), listen_port(a))
+		} else if sub == "stop" {
+			daemon_stop(listen_host(a), listen_port(a))
+		} else if sub == "status" {
+			daemon_status(listen_host(a), listen_port(a))
+		} else {
+			die(80, "invalid_arguments", "daemon needs start, stop or status", "colony daemon status")
+		}
 	} else if c == "node" {
 		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"))
 	} else if c == "agent" {

@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.2.0 (M0–M4).** Not
+**Status: v0.3.0 (M0–M5).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -15,7 +15,7 @@ Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](htt
 
 ```sh
 export COLONY_TOKEN=$(head -c 24 /dev/urandom | base64)   # same on every machine
-colony server --host 0.0.0.0 --port 7470                  # control plane
+colony serve --host 10.0.0.1                              # control plane (default 127.0.0.1:7470)
 COLONY_SERVER=http://ctl:7470 colony node --name n1       # on each node
 export COLONY_SERVER=http://ctl:7470
 colony apply -f examples/web.json && colony get && colony nodes
@@ -44,11 +44,31 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
 
+## Running the control plane (M5)
+
+`colony serve` is the foreground server; it binds **127.0.0.1:7470** unless you
+pass `--host`/`--port` (or `COLONY_HOST`/`COLONY_PORT`), and prints
+`[serve] listening on ...` to stderr. `GET /_health` answers without auth:
+`{"ok":true,"service":"colony","pid":N}`. Without `COLONY_TOKEN`, `serve`
+creates a 192-bit token in `$COLONY_HOME/token` (mode 0600) and the CLI on that
+machine reads it from there; give it to nodes as `COLONY_TOKEN`.
+
+```sh
+colony daemon start   # detached, log in ~/.colony/colony-7470.log, PID file ~/.colony/colony-7470.pid
+colony daemon status  # exit 0 running, 3 stopped
+colony daemon stop    # signals only a server whose /_health pid matches the PID file
+```
+
+`daemon stop` refuses (110) to signal a server it did not start, such as one
+run by systemd. `colony node` has no HTTP endpoint yet, so it has no `daemon`
+lifecycle: run it under your supervisor (systemd, tmux). `server` still works
+as an alias of `serve`.
+
 ## Agent-first contract
 
 colony follows the [agent-first CLI specs](https://cli-specs.intrane.fr), and
 `tests/conformance.sh` runs `cli-spec-conformance` against every build
-(output and guide specs: 19/19).
+(output, guide and daemon specs: 34/34).
 
 - stdout carries data only, as JSON. Errors are typed JSON on stderr:
   `{"ok":false,"error":{"code","type","message","recoverable","suggestions"}}`.
