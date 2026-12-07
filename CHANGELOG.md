@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.15.0 (2026-12-07)
+
+M17: backup and restore.
+
+- `colony export [--with-secrets]` / `colony import -f FILE` (all-or-nothing
+  validation).
+- Durable writes (fsync + atomic rename) for pods, secrets and tokens.
+- A restore drill in the test suite.
+- `stop` escalates to KILL after 5 s instead of forgetting the process.
+
 ## v0.14.0 (2026-12-07)
 
 M16: security.

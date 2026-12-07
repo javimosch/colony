@@ -47,7 +47,8 @@
     "cordon|uncordon|drain NODE": "node maintenance against COLONY_SERVER; drain = cordon + reschedule the node's instances",
     "events [PREFIX]": "last 200 cluster events (JSON array), optionally filtered by object prefix; the first thing to read when something is Pending or flapping",
     "logs INSTANCE [--tail N]": "instance log; local file, or through the server and the node's API when COLONY_SERVER is set",
-    "token create|revoke NODE | token list": "per-node join tokens: valid only for that node's heartbeat"
+    "token create|revoke NODE | token list": "per-node join tokens: valid only for that node's heartbeat",
+    "export [--with-secrets] | import -f FILE": "back up / restore the server's desired state; import validates everything before writing"
   },
   "examples": [
     {

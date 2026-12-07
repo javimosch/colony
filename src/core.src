@@ -344,6 +344,8 @@ func stop(inst) {
 	pid := read_int(runf(inst, "pid"))
 	if alive(pid) {
 		system("kill -TERM " + str(pid) + " 2>/dev/null")
+		mkdir(home() + "/stopping")
+		write_file(home()+"/stopping/"+str(pid), str(now_ms()))
 	}
 	remove(runf(inst, "pid"))
 	remove(runf(inst, "restarts"))
@@ -442,6 +444,7 @@ func reconcile_list(want) (r) {
 	now := now_ms()
 	// rolling replace: per pod, replace at most one out-of-date instance per
 	// pass, and only while every instance of that pod here is Running
+	reap_stopping(now)
 	busy := make(map[string]int)
 	for _, a := range want {
 		if !alive(read_int(runf(a.inst, "pid"))) || file_size(runf(a.inst, "ready")) < 0 {
@@ -937,4 +940,23 @@ func path_of(p) (r) {
 		return p
 	}
 	return substr(p, 0, i)
+}
+
+// durable write: temp file, fsync it, rename over the target, fsync the dir
+func durable_write(path, data) (r) {
+	tmp := path + ".tmp-" + to_hex(rand_bytes(4))
+	write_file(tmp, data)
+	return system("sync " + shq(tmp) + " && mv -f " + shq(tmp) + " " + shq(path) + " && sync \"$(dirname " + shq(path) + ")\"")
+}
+
+// instances sent TERM by stop(): forget them once gone, KILL after 5 s
+func reap_stopping(now) {
+	for _, f := range list_dir(home() + "/stopping") {
+		pid := parse_int(f)
+		if pid <= 1 || !alive(pid) {
+			remove(home() + "/stopping/" + f)
+		} else if now-read_int(home()+"/stopping/"+f) > 5000 {
+			system("kill -KILL " + str(pid) + " 2>/dev/null")
+		}
+	}
 }

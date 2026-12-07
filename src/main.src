@@ -118,6 +118,8 @@ func help_json() (r) {
 		"\"drain\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"events\":{\"args\":[\"[prefix]\"],\"flags\":[],\"auth\":true}," +
 		"\"token\":{\"args\":[\"create|revoke|list\",\"node\"],\"flags\":[],\"auth\":true}," +
+		"\"export\":{\"args\":[],\"flags\":[\"--with-secrets\"],\"auth\":true}," +
+		"\"import\":{\"args\":[],\"flags\":[\"-f <file>\"],\"auth\":true}," +
 		"\"nodes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\"],\"auth\":false}," +
 		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\",\"--tls-cert <pem>\",\"--tls-key <pem>\"],\"auth\":true}," +
@@ -316,6 +318,24 @@ func main() {
 		} else {
 			println(api("DELETE", "/v1/tokens/"+a[3], ""))
 		}
+	} else if c == "export" {
+		if !remote {
+			die(80, "needs_server", "export reads the server's state: set COLONY_SERVER", "colony export > backup.json")
+		}
+		q := ""
+		if has_arg(a, "--with-secrets") {
+			q = "?secrets=1"
+		}
+		println(api("GET", "/v1/export"+q, ""))
+	} else if c == "import" {
+		if !remote {
+			die(80, "needs_server", "import writes the server's state: set COLONY_SERVER", "colony import -f backup.json")
+		}
+		f := flag(a, "-f", "")
+		if f == "" || file_size(f) < 0 {
+			die(82, "missing_file", "import needs -f FILE (from colony export)", "colony import -f backup.json")
+		}
+		println(api("POST", "/v1/import", read_file(f)))
 	} else if c == "nodes" {
 		if !remote {
 			die(90, "no_server", "nodes needs a cluster", "export COLONY_SERVER=http://HOST:7470")

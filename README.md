@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 VM pods come later as a second runtime class.
 
-**Status: v0.14.0 (M0–M16).** Not
+**Status: v0.15.0 (M0–M17).** Not
 Kubernetes-compatible, no security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -43,6 +43,19 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
+
+## Backup and restore (M17)
+
+```sh
+colony export > backup.json                  # pods + cordons
+colony export --with-secrets > full.json     # + secrets and join tokens: store it like a secret
+colony import -f full.json                   # validates everything first, then writes
+```
+
+Pod, secret and token files are written durably: temp file, fsync, rename,
+fsync of the directory. `tests/restore.sh` is the drill: export, start an empty
+server, import, and check that the node runs the same instances with no
+duplicates. A stopped instance that ignores TERM is killed after 5 s.
 
 ## TLS and join tokens (M16)
 

@@ -276,7 +276,7 @@ func handle(req) (r) {
 			return jerr("400 Bad Request", why)
 		}
 		p := parse(req.body, Pod{})
-		write_file(sdir()+"/pods/"+p.name+".json", req.body)
+		durable_write(sdir()+"/pods/"+p.name+".json", req.body)
 		emit_event(sdir(), "Normal", "Applied", p.name, "generation "+gen_of(norm_pod(p)))
 		return ok_json("{\"ok\":true,\"applied\":" + json_quote(p.name) + "}")
 	}
@@ -367,6 +367,16 @@ func handle(req) (r) {
 			pre = substr(req.path, 11, len(req.path))
 		}
 		return ok_json(read_events(sdir(), pre, 200))
+	}
+	if req.method == "GET" && index(req.path, "/v1/export") == 0 {
+		return ok_json(export_json(query(req, "secrets") == "1"))
+	}
+	if req.method == "POST" && req.path == "/v1/import" {
+		why := import_json(req.body)
+		if why != "" {
+			return jerr("400 Bad Request", why)
+		}
+		return ok_json("{\"ok\":true,\"imported\":true}")
 	}
 	if req.method == "GET" && req.path == "/metrics" {
 		return response("200 OK", "text/plain; version=0.0.4", metrics_text())
@@ -571,4 +581,75 @@ func metrics_text() (r) {
 		o = o + "colony_restarts_total{pod=\"" + k + "\"} " + str(rst[k]) + "\n"
 	}
 	return o
+}
+
+type Export struct {
+	version string
+	pods []string
+	cordoned []string
+	secrets []Secret
+	tokens []Secret
+}
+
+func export_json(withsec) (r) {
+	e := Export{version: colony_version(), pods: []string{}, cordoned: list_dir(sdir() + "/cordon"), secrets: []Secret{}, tokens: []Secret{}}
+	for _, f := range list_dir(sdir() + "/pods") {
+		if has_suffix(f, ".json") {
+			e.pods = append(e.pods, read_file(sdir()+"/pods/"+f))
+		}
+	}
+	if withsec {
+		for _, f := range list_dir(sdir() + "/secrets") {
+			e.secrets = append(e.secrets, Secret{name: f, value: read_file(sdir() + "/secrets/" + f)})
+		}
+		for _, f := range list_dir(sdir() + "/tokens") {
+			e.tokens = append(e.tokens, Secret{name: f, value: read_file(sdir() + "/tokens/" + f)})
+		}
+	}
+	return json(e)
+}
+
+// validate everything first, then write: an import is all or nothing
+func import_json(body) (r) {
+	if !json_valid(body) {
+		return "export is not valid JSON"
+	}
+	e := parse(body, Export{})
+	for _, p := range e.pods {
+		why := check_pod(p)
+		if why != "" {
+			return "pod rejected: " + why
+		}
+	}
+	for _, x := range e.secrets {
+		if !valid_name(x.name) {
+			return "bad secret name"
+		}
+	}
+	for _, x := range e.tokens {
+		if !valid_name(x.name) {
+			return "bad token name"
+		}
+	}
+	for _, c := range e.cordoned {
+		if !valid_name(c) {
+			return "bad node name"
+		}
+	}
+	for _, p := range e.pods {
+		durable_write(sdir()+"/pods/"+parse(p, Pod{}).name+".json", p)
+	}
+	for _, x := range e.secrets {
+		system("umask 077 && : > " + shq(sdir()+"/secrets/"+x.name))
+		durable_write(sdir()+"/secrets/"+x.name, x.value)
+	}
+	for _, x := range e.tokens {
+		system("umask 077 && : > " + shq(sdir()+"/tokens/"+x.name))
+		durable_write(sdir()+"/tokens/"+x.name, x.value)
+	}
+	for _, c := range e.cordoned {
+		write_file(sdir()+"/cordon/"+c, str(now_ms()))
+	}
+	emit_event(sdir(), "Normal", "Imported", "cluster", str(len(e.pods))+" pods, "+str(len(e.secrets))+" secrets")
+	return ""
 }
