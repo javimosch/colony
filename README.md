@@ -137,6 +137,35 @@ The YAML reader is a subset: block and flow style, quoted and block scalars,
 several documents per file, but no anchors, aliases or tags.
 `tests/convert.sh` converts a manifest set and runs the result.
 
+## OCI images (spore VMs)
+
+```json
+{"name":"web","runtime":"spore","kernel":"/boot/vmlinuz","oci":"nginx:1.27-alpine",
+ "mem":"256M","expose":8080,"guest_port":80,"net":"host"}
+```
+
+A spore pod with `oci` runs an image from a public registry as a KVM guest.
+The node does the following:
+1. **Pulls** the image. It gets a bearer token if the registry asks for one,
+   picks this machine's architecture from the index, and checks every blob
+   against its digest. Blobs are cached.
+2. **Flattens** the layers inside a cell jail and applies whiteouts. Symlinks
+   in the image therefore cannot reach the host.
+3. **Boots** the result with colony's guest init.
+
+While this runs, `colony get` shows "pulling image". The image's entrypoint,
+cmd, env and working directory apply. A pod `cmd` replaces the entrypoint and
+cmd together.
+
+**Limits:**
+- No private registries yet.
+- An `oci` pod cannot have volumes, secrets or files yet.
+- The node needs a static busybox (`COLONY_BUSYBOX`) and a cell that has
+  `--tmp-mib`.
+
+`colony pull IMAGE` fetches ahead of time. `tests/oci.sh` runs against a local
+registry. The real `nginx:1.27-alpine` from Docker Hub was checked by hand.
+
 ## Volumes
 
 ```json

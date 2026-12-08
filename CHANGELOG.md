@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- OCI images (k3s gap 1): `oci` on spore pods, `colony pull`; layers
+  flattened in a cell jail (needs cell `--tmp-mib`); `convert --kernel` turns
+  workloads with an image into `oci` pods. An empty guest command now fails
+  instead of reporting success.
 - `colony convert` (k3s gap 2): Kubernetes YAML -> colony pods, configs and
   secrets, with a note for every loss; `--dir` writes files and apply.sh.
   Includes a YAML subset reader written in MFL.

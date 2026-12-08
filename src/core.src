@@ -30,6 +30,7 @@ type Pod struct {
 	volumes []string
 	files []string
 	expose_mode string
+	oci string
 }
 
 type Inst struct {
@@ -176,7 +177,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p))))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p) + oci_gen(p))))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -188,8 +189,8 @@ func check_pod(raw) (r) {
 	if !valid_name(p.name) {
 		return "name must be [a-z0-9-]{1,48}"
 	}
-	if len(p.cmd) == 0 {
-		return "cmd is required"
+	if len(p.cmd) == 0 && p.oci == "" {
+		return "cmd is required (or oci, whose entrypoint and cmd are used)"
 	}
 	if p.restart != "" && p.restart != "always" && p.restart != "never" {
 		return "restart must be always|never"
@@ -333,9 +334,17 @@ func check_pod(raw) (r) {
 	if p.runtime != "" && p.runtime != "cell" && p.runtime != "spore" {
 		return "runtime must be cell or spore"
 	}
+	if p.oci != "" {
+		if !valid_oci_ref(p.oci) {
+			return "oci is an image reference such as nginx:1.27-alpine or ghcr.io/org/app:tag"
+		}
+		if p.runtime != "spore" || p.kernel == "" || p.initrd != "" {
+			return "oci needs runtime spore and a kernel; colony builds the initrd from the image (leave initrd empty)"
+		}
+	}
 	if p.runtime == "spore" {
-		if p.kernel == "" || p.initrd == "" {
-			return "runtime spore needs kernel and initrd (host paths)"
+		if p.kernel == "" || (p.initrd == "" && p.oci == "") {
+			return "runtime spore needs kernel and initrd (host paths), or kernel and oci"
 		}
 		if len(p.secrets) > 0 || len(p.binds) > 0 || p.image != "" {
 			return "runtime spore (spike) supports cmd, env, mem, kind, every_s, expose and ready: no secrets, binds or image yet"
@@ -646,6 +655,13 @@ func reconcile_list(want) (r) {
 		}
 		if p.image != "" {
 			why := ensure_image(p)
+			if why != "" {
+				write_file(runf(inst, "reason"), why)
+				continue
+			}
+		}
+		if p.oci != "" {
+			why := oci_ready(p)
 			if why != "" {
 				write_file(runf(inst, "reason"), why)
 				continue
@@ -1200,14 +1216,20 @@ func reap_stopping(now) {
 func start_spore(p, inst) (r) {
 	remove(runf(inst, "report"))
 	sc := ""
-	for _, e := range p.env {
-		sc = sc + "export " + env_key(e) + "=" + shq(env_val(e)) + "; "
+	initrd := p.initrd
+	if p.oci != "" {
+		sc = oci_command(p)
+		initrd = oci_dir(p.oci) + "/initrd.gz"
+	} else {
+		for _, e := range p.env {
+			sc = sc + "export " + env_key(e) + "=" + shq(env_val(e)) + "; "
+		}
+		q := ""
+		for _, a := range p.cmd {
+			q = q + " " + shq(a)
+		}
+		sc = sc + "exec" + q
 	}
-	q := ""
-	for _, a := range p.cmd {
-		q = q + " " + shq(a)
-	}
-	sc = sc + "exec" + q
 	write_file(runf(inst, "expect"), "COLONY-EXIT 0\n")
 	ram := 512
 	if p.mem != "" {
@@ -1236,7 +1258,7 @@ func start_spore(p, inst) (r) {
 		cl = cl + " virtio_mmio.device=4K@0xd0001000:6 colony.rev=" + str(p.guest_port)
 		net = " --net on --isolate off --tcp-allow 192.0.2.1:9000=127.0.0.1:" + str(back)
 	}
-	c := shq(bin) + " " + shq(p.kernel) + " --initrd " + shq(p.initrd) + " --cmdline " + shq(cl) + " --ram-mib " + str(ram) + " --timeout-ms " + tmo + net + " --expect-file " + shq(runf(inst, "expect")) + " --report " + shq(runf(inst, "report"))
+	c := shq(bin) + " " + shq(p.kernel) + " --initrd " + shq(initrd) + " --cmdline " + shq(cl) + " --ram-mib " + str(ram) + " --timeout-ms " + tmo + net + " --expect-file " + shq(runf(inst, "expect")) + " --report " + shq(runf(inst, "report"))
 	if back > 0 {
 		// one process to track: a shell that runs the relay and spore and stops both
 		c = "sh -c " + shq(shq(self_exe())+" vmrelay "+str(port)+" "+str(back)+" & r=$!; "+c+" & s=$!; trap 'kill $s $r 2>/dev/null' TERM; wait $s; kill $r 2>/dev/null")
@@ -1268,4 +1290,11 @@ func vol_names(p) (r) {
 func cell_has_hosts_file() (r) {
 	_, out, _ := exec("cell --help-json 2>/dev/null")
 	return contains(out, "--hosts-file")
+}
+
+func oci_gen(p) (r) {
+	if p.oci == "" {
+		return ""
+	}
+	return "|o" + p.oci
 }

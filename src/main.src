@@ -118,7 +118,8 @@ func help_json() (r) {
 		"\"drain\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"events\":{\"args\":[\"[prefix]\"],\"flags\":[],\"auth\":true}," +
 		"\"volumes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
-		"\"convert\":{\"args\":[],\"flags\":[\"-f FILE|-\",\"--dir DIR\",\"--with-secrets\"],\"auth\":false}," +
+		"\"pull\":{\"args\":[\"image\"],\"flags\":[],\"auth\":false}," +
+		"\"convert\":{\"args\":[],\"flags\":[\"-f FILE|-\",\"--dir DIR\",\"--with-secrets\",\"--kernel PATH\"],\"auth\":false}," +
 		"\"config set|delete|list\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true,\"stdin\":\"value for set\"}," +
 		"\"volume release\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
 		"\"token\":{\"args\":[\"create|revoke|list\",\"node\"],\"flags\":[],\"auth\":true}," +
@@ -249,6 +250,23 @@ func main() {
 			}
 			println(out)
 		}
+	} else if c == "pull" {
+		// fetch an OCI image and build its spore initrd (the agent runs this itself)
+		if len(a) < 3 || !valid_oci_ref(a[2]) {
+			die(80, "invalid_arguments", "pull needs an image reference", "colony pull nginx:1.27-alpine")
+		}
+		od := oci_dir(a[2])
+		cfgjs, perr := oci_pull(a[2])
+		remove(od + "/auth")
+		if perr != "" {
+			write_file(od+"/error", perr)
+			write_file(od+"/error.at", str(now_ms()))
+			remove(od + "/pulling")
+			die(100, "pull_failed", perr, "check the reference and that this node reaches the registry")
+		}
+		remove(od + "/error")
+		remove(od + "/pulling")
+		println("{\"ok\":true,\"image\":" + cfgjs + ",\"initrd\":" + json_quote(od+"/initrd.gz") + ",\"initrd_bytes\":" + str(file_size(od+"/initrd.gz")) + "}")
 	} else if c == "convert" {
 		// Kubernetes YAML -> colony pods/configs/secrets, with notes for every loss
 		cf := flag(a, "-f", "")
@@ -268,7 +286,7 @@ func main() {
 				ws = true
 			}
 		}
-		cout := convert_yaml(ytext, ws)
+		cout := convert_yaml(ytext, ws, flag(a, "--kernel", ""))
 		if has_prefix(cout, "!") {
 			die(85, "invalid_yaml", substr(cout, 1, len(cout)), "colony convert supports block/flow YAML without anchors or tags")
 		}

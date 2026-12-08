@@ -1,0 +1,404 @@
+// OCI images for spore pods (k3s gap 1). The node pulls the image from its
+// registry (anonymous token auth, every blob checked against its digest),
+// flattens the layers inside a cell jail's private tmpfs (whiteouts applied;
+// symlinks in the image cannot reach the host, and nothing is left behind to
+// delete), and packs the root with colony's guest init into a spore initrd.
+// State per image: $COLONY_HOME/oci/img/<hash of ref>/ {initrd.gz, config,
+// pulling, error}; blobs: $COLONY_HOME/oci/blobs/<hex>.
+
+type OciCfg struct {
+	ref string
+	digest string
+	entrypoint []string
+	cmd []string
+	env []string
+	workdir string
+}
+
+func oci_dir(ref) (r) {
+	return home() + "/oci/img/" + substr(sha256(ref), 0, 24)
+}
+
+func valid_oci_ref(s) (r) {
+	if len(s) == 0 || len(s) > 255 {
+		return false
+	}
+	ok := "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._/:@-"
+	for _, i := range upto(len(s)) {
+		if !contains(ok, substr(s, i, i+1)) {
+			return false
+		}
+	}
+	return !contains(s, "..") && !has_prefix(s, "/") && !has_prefix(s, "-")
+}
+
+// "nginx:1.27" -> registry-1.docker.io, library/nginx, 1.27
+func oci_parse(ref) (reg, repo, tag) {
+	reg = "registry-1.docker.io"
+	rest := ref
+	first := ref
+	if contains(ref, "/") {
+		first = substr(ref, 0, index(ref, "/"))
+		if contains(first, ".") || contains(first, ":") || first == "localhost" {
+			reg = first
+			rest = substr(ref, len(first)+1, len(ref))
+		}
+	}
+	if reg == "docker.io" {
+		reg = "registry-1.docker.io"
+	}
+	tag = "latest"
+	if contains(rest, "@") {
+		tag = substr(rest, index(rest, "@")+1, len(rest))
+		rest = substr(rest, 0, index(rest, "@"))
+	} else {
+		ls := -1
+		for _, i := range upto(len(rest)) {
+			if substr(rest, i, i+1) == "/" {
+				ls = i
+			}
+		}
+		lc := -1
+		for _, i := range upto(len(rest)) {
+			if substr(rest, i, i+1) == ":" && i > ls {
+				lc = i
+			}
+		}
+		if lc > 0 {
+			tag = substr(rest, lc+1, len(rest))
+			rest = substr(rest, 0, lc)
+		}
+	}
+	repo = rest
+	if reg == "registry-1.docker.io" && !contains(repo, "/") {
+		repo = "library/" + repo
+	}
+}
+
+func oci_scheme(reg) (r) {
+	if has_prefix(reg, "localhost") || has_prefix(reg, "127.0.0.1") || contains(","+env("COLONY_OCI_INSECURE")+",", ","+reg+",") {
+		return "http"
+	}
+	return "https"
+}
+
+// GET url -> (http code, body or ""); body goes to out when out != ""
+func oci_get(url, hdrfile, accept, out) (code, body) {
+	c := "curl -sS -L -m 300 -w '%{http_code}'"
+	if hdrfile != "" {
+		c = c + " -H @" + shq(hdrfile)
+	}
+	if accept != "" {
+		c = c + " -H " + shq("Accept: "+accept)
+	}
+	tf := out
+	if tf == "" {
+		tf = home() + "/oci/tmp-" + str(my_pid())
+	}
+	_, w, _ := exec(c + " -o " + shq(tf) + " " + shq(url) + " 2>/dev/null")
+	code = parse_int(trim(w))
+	body = ""
+	if out == "" {
+		body = read_file(tf)
+		remove(tf)
+	}
+}
+
+func jstr(js, path) (r) {
+	v, e := json_get(js, path)
+	if e != "" || v == "null" {
+		return ""
+	}
+	if has_prefix(v, "\"") {
+		return parse(v, "")
+	}
+	return v
+}
+
+func jstrs(js, path) (r) {
+	v, e := json_get(js, path)
+	if e != "" || !has_prefix(v, "[") {
+		return []string{}
+	}
+	return parse(v, []string{})
+}
+
+func file_sha256(f) (r) {
+	_, o, _ := exec("sha256sum " + shq(f) + " 2>/dev/null")
+	return substr(trim(o), 0, 64)
+}
+
+func oci_arch() (r) {
+	_, m, _ := exec("uname -m")
+	m = trim(m)
+	if m == "x86_64" {
+		return "amd64"
+	}
+	if m == "aarch64" {
+		return "arm64"
+	}
+	return m
+}
+
+// a blob into blobs/<hex>, verified; "" or an error
+func oci_blob(base, hdr, digest) (r) {
+	if !has_prefix(digest, "sha256:") || len(digest) != 71 {
+		return "unsupported digest " + digest
+	}
+	hex := substr(digest, 7, 71)
+	bd := home() + "/oci/blobs"
+	if file_size(bd+"/"+hex) >= 0 && file_sha256(bd+"/"+hex) == hex {
+		return ""
+	}
+	part := bd + "/" + hex + ".part"
+	code, _ := oci_get(base+"/blobs/"+digest, hdr, "", part)
+	if code != 200 {
+		return "blob " + digest + ": HTTP " + str(code)
+	}
+	if file_sha256(part) != hex {
+		return "blob " + digest + ": content does not match its digest"
+	}
+	system("mv -f " + shq(part) + " " + shq(bd+"/"+hex))
+	return ""
+}
+
+// pull, flatten and pack; -> (config JSON, error)
+func oci_pull(ref) (cfgjs, err) {
+	cfgjs = ""
+	err = ""
+	d := oci_dir(ref)
+	system("umask 077 && mkdir -p " + shq(d) + " " + shq(home()+"/oci/blobs"))
+	reg, repo, tag := oci_parse(ref)
+	base := oci_scheme(reg) + "://" + reg + "/v2/" + repo
+	// anonymous bearer token when the registry asks for one; kept in a 0600
+	// header file so it never shows in argv
+	hdr := ""
+	_, hs, _ := exec("curl -s -m 20 -o /dev/null -D - " + shq(oci_scheme(reg)+"://"+reg+"/v2/") + " 2>/dev/null")
+	wa := ""
+	for _, l := range split(hs, "\n") {
+		if has_prefix(to_lower(l), "www-authenticate:") {
+			wa = trim(substr(l, 17, len(l)))
+		}
+	}
+	if wa == "" && hs == "" {
+		err = "registry " + reg + " did not answer"
+		return
+	}
+	if has_prefix(to_lower(wa), "bearer ") {
+		realm := oci_param(wa, "realm")
+		svc := oci_param(wa, "service")
+		tu := realm + "?scope=" + "repository:" + repo + ":pull"
+		if svc != "" {
+			tu = tu + "&service=" + svc
+		}
+		tc, tb := oci_get(tu, "", "", "")
+		tok := jstr(tb, ".token")
+		if tok == "" {
+			tok = jstr(tb, ".access_token")
+		}
+		if tc != 200 || tok == "" {
+			err = "token for " + repo + ": HTTP " + str(tc) + " (private images are not supported yet)"
+			return
+		}
+		hdr = d + "/auth"
+		system("umask 077 && : > " + shq(hdr))
+		write_file(hdr, "Authorization: Bearer "+tok+"\n")
+	}
+	acc := "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+	mc, man := oci_get(base+"/manifests/"+tag, hdr, acc, "")
+	if mc != 200 {
+		err = "manifest " + repo + ":" + tag + ": HTTP " + str(mc)
+		return
+	}
+	mdig := ""
+	if jstr(man, ".manifests[0].digest") != "" {
+		arch := oci_arch()
+		i := 0
+		for jstr(man, ".manifests["+str(i)+"].digest") != "" {
+			mp := ".manifests[" + str(i) + "]"
+			if jstr(man, mp+".platform.os") == "linux" && jstr(man, mp+".platform.architecture") == arch && mdig == "" {
+				mdig = jstr(man, mp+".digest")
+			}
+			i = i + 1
+		}
+		if mdig == "" {
+			err = "no linux/" + arch + " image in " + ref
+			return
+		}
+		mc, man = oci_get(base+"/manifests/"+mdig, hdr, acc, "")
+		if mc != 200 {
+			err = "manifest " + mdig + ": HTTP " + str(mc)
+			return
+		}
+	}
+	if mdig == "" {
+		mdig = "sha256:" + sha256(man)
+	}
+	if jstr(man, ".schemaVersion") != "2" {
+		err = "unsupported manifest (schema " + jstr(man, ".schemaVersion") + ")"
+		return
+	}
+	cdig := jstr(man, ".config.digest")
+	e1 := oci_blob(base, hdr, cdig)
+	if e1 != "" {
+		err = "config " + e1
+		return
+	}
+	cj := read_file(home() + "/oci/blobs/" + substr(cdig, 7, 71))
+	layers := []string{}
+	i := 0
+	for jstr(man, ".layers["+str(i)+"].digest") != "" {
+		ld := jstr(man, ".layers["+str(i)+"].digest")
+		e2 := oci_blob(base, hdr, ld)
+		if e2 != "" {
+			err = "layer " + e2
+			return
+		}
+		layers = append(layers, substr(ld, 7, 71))
+		i = i + 1
+	}
+	if hdr != "" {
+		remove(hdr)
+	}
+	ef := oci_flatten(d, layers)
+	if ef != "" {
+		err = ef
+		return
+	}
+	cfg := OciCfg{ref: ref, digest: mdig, entrypoint: jstrs(cj, ".config.Entrypoint"), cmd: jstrs(cj, ".config.Cmd"), env: jstrs(cj, ".config.Env"), workdir: jstr(cj, ".config.WorkingDir")}
+	cfgjs = json(cfg)
+	write_file(d+"/config", cfgjs)
+}
+
+// realm="..." from a WWW-Authenticate value
+func oci_param(wa, k) (r) {
+	at := index(wa, k+"=\"")
+	if at < 0 {
+		return ""
+	}
+	rest := substr(wa, at+len(k)+2, len(wa))
+	return substr(rest, 0, index(rest, "\""))
+}
+
+// layers (bottom first) -> d/initrd.gz, built inside a jail
+func oci_flatten(d, layers) (r) {
+	bb := env("COLONY_BUSYBOX")
+	if bb == "" {
+		_, w, _ := exec("command -v busybox")
+		bb = trim(w)
+	}
+	if bb == "" || file_size(bb) <= 0 {
+		return "no static busybox for the guest (set COLONY_BUSYBOX)"
+	}
+	system("cp -f " + shq(bb) + " " + shq(d+"/busybox") + " && chmod 755 " + shq(d+"/busybox"))
+	write_file(d+"/init.sh", oci_init())
+	top := []string{}
+	for _, ix := range upto(len(layers)) {
+		top = append(top, layers[len(layers)-1-ix])
+	}
+	write_file(d+"/flatten.sh", oci_flatten_script())
+	tmb := 0
+	for _, l := range layers {
+		tmb = tmb + file_size(home()+"/oci/blobs/"+l)
+	}
+	// unpacked images are usually 2-4x their compressed layers
+	tmb = tmb*5/1048576 + 256
+	c := "cell run --quiet --net none --no-cgroup --tmp-mib " + str(tmb) + " --bind " + shq(home()+"/oci/blobs:/blobs:ro") + " --bind " + shq(d+":/out:rw") + " -- sh /out/flatten.sh"
+	for _, l := range top {
+		c = c + " " + l
+	}
+	code, _, _ := exec(c + " >" + shq(d+"/flatten.log") + " 2>&1")
+	if code != 0 || file_size(d+"/initrd.gz") <= 0 {
+		return "flattening the image failed: " + trim(read_file(d+"/flatten.log"))
+	}
+	return ""
+}
+
+func oci_flatten_script() (r) {
+	return "set -eu\n" +
+		"r=/tmp/root; mkdir -p $r; : > /tmp/excl\n" +
+		"# top layer first: an upper file wins (--skip-old-files) and what an upper\n" +
+		"# layer whited out is excluded from the layers below it\n" +
+		"for L in \"$@\"; do\n" +
+		"  tar -xf /blobs/$L -C $r -p --no-same-owner --skip-old-files --anchored --wildcards --exclude-from=/tmp/excl --exclude='dev/*' --exclude='./dev/*' --exclude='*.wh.*' 2>>/tmp/tarerr || echo \"note: layer $L: tar exit $?\"\n" +
+		"  tar -tf /blobs/$L | while IFS= read -r n; do\n" +
+		"    n=${n#./}; b=${n##*/}; dir=${n%/*}; [ \"$dir\" = \"$n\" ] && dir=\"\"\n" +
+		"    case \"$b\" in\n" +
+		"      .wh..wh..opq) printf '%s\\n' \"$dir/*\" \"./$dir/*\" ;;\n" +
+		"      .wh.*) t=${dir:+$dir/}${b#.wh.}; printf '%s\\n' \"$t\" \"$t/*\" \"./$t\" \"./$t/*\" ;;\n" +
+		"    esac\n" +
+		"  done >> /tmp/excl\n" +
+		"done\n" +
+		"mkdir -p $r/.colony/bin $r/proc $r/sys $r/dev $r/tmp $r/run\n" +
+		"cp /out/busybox $r/.colony/bin/busybox\n" +
+		"for a in $(/out/busybox --list); do [ \"$a\" = busybox ] || ln -sf busybox $r/.colony/bin/$a; done\n" +
+		"cp /out/init.sh $r/init; chmod 755 $r/init\n" +
+		"(cd $r && find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -1) > /out/initrd.gz.part\n" +
+		"mv /out/initrd.gz.part /out/initrd.gz\n"
+}
+
+// the guest init for image roots: colony's busybox lives in /.colony/bin so
+// it never shadows the image's own /bin
+func oci_init() (r) {
+	return "#!/.colony/bin/sh\n" +
+		"export PATH=/.colony/bin\n" +
+		"# base64 -d, or awk when this busybox was built without base64\n" +
+		"b64d() { if command -v base64 >/dev/null; then base64 -d; else awk 'BEGIN{b=\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\"; for(i=0;i<64;i++) v[substr(b,i+1,1)]=i; p[0]=1; for(i=1;i<9;i++) p[i]=p[i-1]*2} {s=s $0} END{n=0; x=0; for(i=1;i<=length(s);i++){c=substr(s,i,1); if(c==\"=\") break; if(!(c in v)) continue; x=x*64+v[c]; n+=6; if(n>=8){n-=8; k=int(x/p[n]); printf \"%c\", k; x-=k*p[n]}}}'; fi; }\n" +
+		"mount -t proc proc /proc\nmount -t sysfs sys /sys\nmount -t devtmpfs dev /dev 2>/dev/null\n" +
+		"mkdir -p /tmp /run && mount -t tmpfs tmp /tmp\nip link set lo up\n" +
+		"for w in $(cat /proc/cmdline); do\n  case \"$w\" in\n    colony.cmd=*) c=$(echo \"${w#colony.cmd=}\" | b64d) ;;\n    colony.rev=*) rev=${w#colony.rev=} ;;\n  esac\ndone\n" +
+		"if [ -n \"${rev:-}\" ]; then\n" +
+		"  i=0; while [ ! -e /sys/class/net/eth0 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done\n" +
+		"  ip link set eth0 up && ip addr add 10.77.0.2/24 dev eth0 && ip route add 192.0.2.0/24 via 10.77.0.1\n" +
+		"  for i in 1 2 3 4; do\n    ( hex=$(printf '%04X' \"$rev\")\n      while :; do\n        grep -q \":$hex 00000000:0000 0A\" /proc/net/tcp || { sleep 0.2; continue; }\n        nc 192.0.2.1 9000 -e nc 127.0.0.1 \"$rev\" 2>/dev/null || sleep 0.2\n      done ) &\n  done\nfi\n" +
+		"if [ -z \"${c:-}\" ]; then echo 'colony: could not read the pod command'; echo 'COLONY-EXIT 127'; reboot -f; fi\n" +
+		"echo COLONY-START\n/.colony/bin/sh -c \"$c\"\necho \"COLONY-EXIT $?\"\nreboot -f\n"
+}
+
+// "" when the image is ready; otherwise the reason, and a pull is started
+func oci_ready(p) (r) {
+	d := oci_dir(p.oci)
+	if file_size(d+"/initrd.gz") > 0 && file_size(d+"/config") > 0 {
+		return ""
+	}
+	if alive(read_int(d + "/pulling")) {
+		return "pulling image " + p.oci
+	}
+	ef := d + "/error"
+	if file_size(ef) > 0 && now_ms()-read_int(d+"/error.at") < 30000 {
+		return "image pull failed (retrying every 30 s): " + read_file(ef)
+	}
+	system("umask 077 && mkdir -p " + shq(d))
+	_, out, _ := exec(shq(self_exe()) + " pull " + shq(p.oci) + " >>" + shq(d+"/pull.log") + " 2>&1 </dev/null & echo $!")
+	write_file(d+"/pulling", trim(out))
+	return "pulling image " + p.oci
+}
+
+// the guest shell command for an image pod
+func oci_command(p) (r) {
+	cfg := parse(read_file(oci_dir(p.oci)+"/config"), OciCfg{})
+	sc := ""
+	for _, e := range cfg.env {
+		if valid_env_name(env_key(e)) {
+			sc = sc + "export " + env_key(e) + "=" + shq(env_val(e)) + "; "
+		}
+	}
+	for _, e := range p.env {
+		sc = sc + "export " + env_key(e) + "=" + shq(env_val(e)) + "; "
+	}
+	if cfg.workdir != "" {
+		sc = sc + "cd " + shq(cfg.workdir) + " 2>/dev/null; "
+	}
+	argv := p.cmd
+	if len(argv) == 0 {
+		argv = cfg.entrypoint
+		for _, a := range cfg.cmd {
+			argv = append(argv, a)
+		}
+	}
+	q := ""
+	for _, a := range argv {
+		q = q + " " + shq(a)
+	}
+	return sc + "exec" + q
+}

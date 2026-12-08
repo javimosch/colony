@@ -10,8 +10,10 @@ printf '{"name":"once","cmd":["true"],"restart":"never"}' > $COLONY_HOME/o.json
 printf '{"name":"up","cmd":["sh","-c","exec sleep 300 # colony-ltest-%s"],"replicas":3}' $$ > $COLONY_HOME/u.json
 for f in c o u; do $C apply -f $COLONY_HOME/$f.json >/dev/null; done
 $C agent --interval 50 2>/dev/null & AG=$!
-sleep 2
-g=$($C get)
+# wait for the state rather than a fixed time (the parallel suite run is loaded)
+i=0; while [ $i -lt 40 ]; do g=$($C get)
+  [ "$(echo "$g" | grep -o '"pod":"up","node":"local","state":"Running"' | wc -l)" -eq 3 ] && [ "$(echo "$g" | grep -o '"name":"crash-0"[^}]*' | grep -o '"restarts":[0-9]*' | cut -d: -f2)" -ge 3 ] 2>/dev/null && break
+  sleep 0.2; i=$((i+1)); done
 [ "$(echo "$g" | grep -o '"pod":"up","node":"local","state":"Running"' | wc -l)" -eq 3 ] && ok "3 up Running" || ko "3 up Running: $g"
 r=$(echo "$g" | grep -o '"name":"crash-0"[^}]*' | grep -o '"restarts":[0-9]*' | cut -d: -f2)
 [ "${r:-0}" -ge 3 ] && [ "${r:-0}" -le 6 ] && ok "crash restarts with backoff ($r)" || ko "crash backoff ($r)"

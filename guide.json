@@ -2,7 +2,7 @@
   "colony": "a lightweight orchestrator whose pods are cell jails",
   "one_liner": "Declare pods as JSON; colony keeps their instances running as cell jails on one machine or across a few nodes.",
   "model": {
-    "pod": "a JSON spec: name, cmd[], replicas, restart, net, mem, probe[], expose, binds[], volumes[], files[], expose_mode, image, env[], secrets[]",
+    "pod": "a JSON spec: name, cmd[], replicas, restart, net, mem, probe[], expose, binds[], volumes[], files[], expose_mode, oci, image, env[], secrets[]",
     "instance": "one replica of a pod, named <pod>-<i>, running as a detached cell jail on one node",
     "local mode": "no server: desired state is $COLONY_HOME/pods, `colony agent` reconciles it",
     "cluster mode": "`colony server` holds desired state and places instances; `colony node` runs them; the CLI talks to the server when COLONY_SERVER is set",
@@ -35,7 +35,8 @@
     "files": "files: [\"/dir/name=config:NAME\" | \"/dir/name=secret:NAME\"] writes values as read-only files in the jail (one read-only mount per top-level dir); `colony config set NAME < file` stores non-secret values; changing a referenced config or secret rolls the pod; a missing one is shown as the instance reason",
     "service_names": "every jail sees /colony (read-only, live): services.env (COLONY_SVC_<NAME>=host:port, updated without restarts) and hosts; with a cell that has --hosts-file, each service also resolves by name (api, api.colony) in /etc/hosts. /colony is reserved",
     "expose_mode": "expose_mode: tcp (default, bytes untouched) | http: the proxy drops client-sent X-Forwarded-For/X-Real-IP/Forwarded, sets them to the real client address, and adds Connection: close (one request per connection)",
-    "convert": "colony convert maps Deployment/StatefulSet/DaemonSet/ReplicaSet/Pod/Job/CronJob + Service + ConfigMap + Secret: first container only, command+args -> cmd, env/valueFrom/envFrom, readiness/liveness probes, memory limit, nodeSelector, PVC -> volumes, configMap/secret volumes -> files, nested or system mount paths move to a top-level dir (args follow), cron -> every_s where it is an interval. Read the notes: the app must listen on $PORT when exposed, and images are not pulled. YAML subset: no anchors, aliases or tags"
+    "convert": "colony convert maps Deployment/StatefulSet/DaemonSet/ReplicaSet/Pod/Job/CronJob + Service + ConfigMap + Secret: first container only, command+args -> cmd, env/valueFrom/envFrom, readiness/liveness probes, memory limit, nodeSelector, PVC -> volumes, configMap/secret volumes -> files, nested or system mount paths move to a top-level dir (args follow), cron -> every_s where it is an interval. Read the notes: the app must listen on $PORT when exposed, and images are not pulled. YAML subset: no anchors, aliases or tags",
+    "oci": "oci: \"nginx:1.27-alpine\" on a runtime spore pod with a kernel (no initrd): the node pulls the image (public registries, bearer token, every blob checked against its digest), flattens it in a jail and boots it as a VM; image Entrypoint+Cmd, Env and WorkingDir apply, pod cmd replaces Entrypoint+Cmd, pod env adds to Env. The instance reason is \"pulling image\" meanwhile. Needs a static busybox on the node (COLONY_BUSYBOX). Not yet with volumes, secrets or files"
   },
   "commands": {
     "apply -f FILE": "declare or update a pod",
@@ -60,7 +61,8 @@
     "update [--check] [--force] | install [--prefix] | uninstall [--prefix]": "self-update from GitHub releases (exit 5 = update available with --check); install copies the binary to ~/.local/bin",
     "volumes | volume release NAME": "list volume→node bindings; release drops one so the next placement starts empty on any node (the old data stays on the old node)",
     "config set NAME | config delete NAME | config list": "manage configs (values mounted as files); set reads the value from stdin",
-    "convert -f FILE|- [--dir DIR] [--with-secrets]": "Kubernetes YAML -> colony pods, configs, secrets as JSON, with a note for every field dropped or changed; --dir writes one file per pod plus configs/, secrets/ (only with --with-secrets) and apply.sh"
+    "convert -f FILE|- [--dir DIR] [--with-secrets]": "Kubernetes YAML -> colony pods, configs, secrets as JSON, with a note for every field dropped or changed; --dir writes one file per pod plus configs/, secrets/ (only with --with-secrets) and apply.sh",
+    "pull IMAGE": "pull an OCI image and build its spore initrd now (the agent does this itself on first use)"
   },
   "examples": [
     {

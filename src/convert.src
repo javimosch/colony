@@ -176,11 +176,17 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		cmd = append(cmd, a)
 	}
 	img := yv(m, base, c0+".image")
-	if img != "" {
-		cv_note(acc, what, "image "+img+": colony pods run host binaries (or an image tarball); install the program on the nodes or bind it")
+	vm := img != "" && acc["kernel"] != ""
+	if img != "" && !vm {
+		cv_note(acc, what, "image "+img+": runs as host binaries unless converted with --kernel (then: a spore VM from the image)")
 	}
-	if len(cmd) == 0 {
-		cv_note(acc, what, "no command or args (the image entrypoint is not known here): set cmd by hand")
+	if vm {
+		f = f + ",\"runtime\":\"spore\",\"kernel\":" + json_quote(acc["kernel"]) + ",\"oci\":" + json_quote(img)
+		if len(ystrs(m, base, c0+".command")) == 0 && len(cmd) > 0 {
+			cv_note(acc, what, "args without command: colony's cmd replaces the image's entrypoint too, so cmd is the args alone")
+		}
+	} else if len(cmd) == 0 {
+		cv_note(acc, what, "no command or args (the image entrypoint is not known here): set cmd by hand, or convert with --kernel")
 	}
 	f = f + ",\"cmd\":" + cv_strs(cmd) + ",\"net\":\"host\""
 	reps := 1
@@ -246,7 +252,13 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		}
 	}
 	port_expr := "$PORT"
-	if expose > 0 {
+	if expose > 0 && vm {
+		gp := parse_int(yv(m, base, c0+".ports.0.containerPort"))
+		if gp <= 0 {
+			gp = expose
+		}
+		f = f + ",\"expose\":" + str(expose) + ",\"guest_port\":" + str(gp)
+	} else if expose > 0 {
 		f = f + ",\"expose\":" + str(expose)
 		cp := yv(m, base, c0+".ports.0.containerPort")
 		was := ""
@@ -440,12 +452,13 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 }
 
 // -> the conversion as JSON; with_secrets puts secret values in it
-func convert_yaml(text, with_secrets) (r) {
+func convert_yaml(text, with_secrets, kernel) (r) {
 	m, n := yaml_parse(text)
 	if m["err"] != "" {
 		return "!" + m["err"]
 	}
 	acc := make(map[string]string)
+	acc["kernel"] = kernel
 	look := make(map[string]string)
 	cfgs := []string{}
 	secs := []string{}

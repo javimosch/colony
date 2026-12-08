@@ -1,33 +1,43 @@
 # colony and k3s: how compatible is it?
 
-An estimate, not a measurement. It was written for v1.3.0 (2026-12-08) and is
-updated as gaps close. The percentages are a judgement of how much of each
+An estimate, not a measurement. It was written for v1.3.0 (2026-12-08) and
+updated the same day after the four gaps below were worked on (unreleased). The percentages are a judgement of how much of each
 Kubernetes feature small and medium setups use that colony covers.
 
-## Direct compatibility: 0% at v1.3.0
+## Direct compatibility
 
-colony cannot read Kubernetes YAML or Helm charts, kubectl cannot talk to it,
-and it has no Kubernetes API. A k3s setup has to be rewritten as colony JSON
-pod specs. `colony convert` (sub-roadmap S6, see below) addresses this.
+**At v1.3.0: 0%.** colony could not read Kubernetes YAML or Helm charts,
+kubectl could not talk to it, and it had no Kubernetes API.
 
-## Feature coverage: about 35% at v1.3.0
+**Now: partial and one-way.** `colony convert` reads Kubernetes YAML,
+including the output of `helm template`, and writes colony pods with a note
+for everything it drops. kubectl still cannot talk to colony, and there is
+still no Kubernetes API. Converted pods usually need small changes:
+- **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
+- **Sidecars:** each sidecar becomes its own pod.
 
-| Kubernetes feature | colony at v1.3.0 | Coverage |
+## Feature coverage: about 35% at v1.3.0, about 50% now
+
+| Kubernetes feature | colony now (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
 | Deployment (replicas, rolling update) | replicas, one-at-a-time rolling updates, rollout status; no surge/unavailable settings | ~70% |
 | Job | `kind: job`, `backoff_limit` | ~70% |
-| Liveness / readiness probes | command probes only; no HTTP/TCP probes, no startup probe | ~60% |
-| Env and Secrets | env vars and secrets (mode 0600, roll pods when changed); no ConfigMaps, no secrets as files | ~50% |
+| Liveness / readiness probes | command probes; `convert` turns HTTP/TCP probes into commands; no startup probe | ~70% (60%) |
+| Env and Secrets | env, secrets, configs, both as files (`files`), roll on change; envFrom via `convert` | ~75% (50%) |
+| Container images | OCI images from public registries as spore VMs (`oci`); no private registry auth; an `oci` pod cannot have volumes, secrets or files yet; one process per pod | ~50% (25%) |
 | Scheduling | labels (`node_selector`), memory fit, spreading, `max_per_node`, cordon/drain; no affinity, taints or priorities | ~45% |
-| CronJob | fixed interval (`every_s`) only; no cron syntax or overlap policy | ~40% |
+| CronJob | `every_s`; `convert` maps interval-shaped cron schedules, fixed times become intervals | ~45% (40%) |
 | CPU / memory limits | memory only | ~40% |
 | Ops | events, remote logs, Prometheus `/metrics`, TLS + node join tokens, export/import; one control-plane server, no HA, no RBAC, no namespaces | ~40% |
+| Networking (Services, DNS, Ingress) | TCP port on every node (like NodePort); service names in /etc/hosts, live `/colony/services.env`, `expose_mode: http` with the real client IP; no cluster IPs, no pod network, no network policies, no Ingress | ~40% (20%) |
 | StatefulSet | volumes pinned to a node; no stable per-replica names, ordered starts, or a volume per replica | ~30% |
-| Container images | `.tar.gz` filesystems (or spore VMs); no OCI/Docker images, one process per pod, no sidecars or init containers | ~25% |
-| Volumes | host binds + node-pinned named volumes; no PersistentVolumes or storage drivers, no replication | ~25% |
-| Networking (Services, DNS, Ingress) | TCP port on every node, round-robin (like NodePort); no cluster IPs, no DNS (env vars only), no pod network, no network policies, no Ingress or HTTP layer, client IP lost | ~20% |
+| Volumes | host binds, node-pinned named volumes, config/secret files; no PersistentVolumes or storage drivers, no replication | ~30% (25%) |
+| kubectl, YAML/Helm, CRDs, operators | `colony convert` (YAML in, one way); no kubectl, no CRDs or operators | ~15% (0%) |
 | DaemonSet | approximated with replicas + `max_per_node` | ~10% |
-| kubectl, YAML/Helm, CRDs, operators | none | 0% |
+
+The estimate before the work was 55–60%. It came out at about 50%. The main
+shortfall is that an `oci` pod cannot have volumes, secrets or files yet, so
+a stateful off-the-shelf image such as Postgres still does not run unchanged.
 
 ## What the examples show
 
@@ -56,4 +66,12 @@ a goal: colony is not Kubernetes.
 | 4. config and secrets as files | done: `files` + `colony config` (Env and Secrets ~50% → ~75%) |
 | 3. networking | done: names (needs cell --hosts-file), live /colony, expose_mode http |
 | 2. `colony convert` | done: workloads, Services, ConfigMaps, Secrets, with notes; YAML subset reader in MFL |
-| 1. OCI images | planned |
+| 1. OCI images | done: `oci` on spore pods (pull with token auth, digest checks, layer flattening in a jail, cache), `colony pull`, `convert --kernel` |
+
+## Next gaps
+
+- **Storage for `oci` pods:** volumes, secrets and files in spore guests (a
+  virtio disk or a 9p/virtiofs share). This is what Postgres or Redis with
+  data needs.
+- **Private registries:** credentials for the token step.
+- **CPU limits** and a startup probe.
