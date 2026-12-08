@@ -76,7 +76,7 @@ func run_node(name, interval, addr, svchost, memcap, labels, apiport) {
 			if err == "" && status == 200 {
 				beat := parse(out, Beat{})
 				for _, sc := range beat.secrets {
-					if valid_name(sc.name) && read_file(secret_path(sc.name)) != sc.value {
+					if store_name_ok(sc.name) && read_file(secret_path(sc.name)) != sc.value {
 						secret_put(sc.name, sc.value)
 					}
 				}
@@ -118,6 +118,7 @@ func help_json() (r) {
 		"\"drain\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"events\":{\"args\":[\"[prefix]\"],\"flags\":[],\"auth\":true}," +
 		"\"volumes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
+		"\"config set|delete|list\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true,\"stdin\":\"value for set\"}," +
 		"\"volume release\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
 		"\"token\":{\"args\":[\"create|revoke|list\",\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"export\":{\"args\":[],\"flags\":[\"--with-secrets\"],\"auth\":true}," +
@@ -246,6 +247,50 @@ func main() {
 				die(92, "not_found", "no such pod: "+a[2], "colony get")
 			}
 			println(out)
+		}
+	} else if c == "config" {
+		// non-secret values mounted as files; stored like secrets as cfg.<name>
+		sub := ""
+		if len(a) > 2 {
+			sub = a[2]
+		}
+		if sub == "list" {
+			if remote {
+				println(api("GET", "/v1/configs", ""))
+			} else {
+				cfgs := []string{}
+				for _, cf := range list_dir(home() + "/secrets") {
+					if index(cf, "cfg.") == 0 {
+						cfgs = append(cfgs, substr(cf, 4, len(cf)))
+					}
+				}
+				println(json(cfgs))
+			}
+			exit(0)
+		}
+		if len(a) < 4 || !valid_name(a[3]) || (sub != "set" && sub != "delete") {
+			die(80, "invalid_arguments", "config set NAME (value on stdin) | config delete NAME | config list", "colony config set app-conf < app.conf")
+		}
+		if sub == "set" {
+			v := read_file("/dev/stdin")
+			if v == "" {
+				die(82, "missing_value", "config value is read from stdin and was empty", "colony config set "+a[3]+" < file")
+			}
+			if remote {
+				println(api("PUT", "/v1/configs/"+a[3], v))
+			} else {
+				secret_put("cfg."+a[3], v)
+				println("{\"ok\":true,\"config\":" + json_quote(a[3]) + "}")
+			}
+		} else {
+			if remote {
+				println(api("DELETE", "/v1/configs/"+a[3], ""))
+			} else {
+				if remove(secret_path("cfg."+a[3])) != 0 {
+					die(92, "not_found", "no such config: "+a[3], "colony config list")
+				}
+				println("{\"ok\":true,\"deleted\":" + json_quote(a[3]) + "}")
+			}
 		}
 	} else if c == "secret" {
 		sub := ""

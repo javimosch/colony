@@ -344,14 +344,31 @@ func handle(req) (r) {
 		}
 		return ok_json(out)
 	}
-	if index(req.path, "/v1/secrets") == 0 {
-		name := param(req.path, "/v1/secrets/")
-		if req.method == "GET" && req.path == "/v1/secrets" {
-			return ok_json(json(list_dir(sdir() + "/secrets")))
+	if index(req.path, "/v1/secrets") == 0 || index(req.path, "/v1/configs") == 0 {
+		// configs share the secret store under cfg.<name> (secret names cannot contain a dot)
+		pre := ""
+		base := "/v1/secrets"
+		if index(req.path, "/v1/configs") == 0 {
+			pre = "cfg."
+			base = "/v1/configs"
 		}
-		if !valid_name(name) {
-			return jerr("400 Bad Request", "secret name must be [a-z0-9-]{1,48}")
+		if req.method == "GET" && req.path == base {
+			snames := []string{}
+			for _, sf := range list_dir(sdir() + "/secrets") {
+				if pre == "" && index(sf, "cfg.") != 0 {
+					snames = append(snames, sf)
+				}
+				if pre != "" && index(sf, "cfg.") == 0 {
+					snames = append(snames, substr(sf, 4, len(sf)))
+				}
+			}
+			return ok_json(json(snames))
 		}
+		short := param(req.path, base+"/")
+		if !valid_name(short) {
+			return jerr("400 Bad Request", "name must be [a-z0-9-]{1,48}")
+		}
+		name := pre + short
 		if req.method == "PUT" {
 			if len(req.body) > 65536 {
 				return jerr("400 Bad Request", "secret larger than 64 KiB")
@@ -473,8 +490,8 @@ func handle(req) (r) {
 		}
 		need := make(map[string]int)
 		for _, a := range mine {
-			for _, e := range a.pod.secrets {
-				need[env_val(e)] = 1
+			for _, k := range store_refs(a.pod) {
+				need[k] = 1
 			}
 		}
 		sec := []Secret{}

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Config and secrets as files (k3s gap 4): `colony config set|delete|list`,
+  pod field `files: ["/dir/name=config:X" | "=secret:X"]`, read-only mounts,
+  rollout when a value changes, values shipped to the nodes that need them.
+- `docs/k3s-compat.md`: what colony covers of k3s, and the plan for the four
+  largest gaps.
+
 ## v1.3.0 (2026-12-08)
 
 - Example: machin-vault as a scheduled job backing up grange's volume

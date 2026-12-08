@@ -71,6 +71,33 @@ unconfined. `secrets`, `binds` and `image` are still refused for spore pods.
 Native inbound forwarding in spore (sub-roadmap S4) would replace the relay.
 Findings: [docs/spore-spike.md](docs/spore-spike.md).
 
+## Config and secrets as files
+
+```sh
+colony config set app-conf < app.conf
+printf %s "$KEY" | colony secret set tls-key
+```
+
+```json
+{"name":"web","cmd":["./web","-c","/config/app.conf"],
+ "files":["/config/app.conf=config:app-conf","/creds/tls.key=secret:tls-key"]}
+```
+
+`files` writes stored values as files in the jail, like Kubernetes ConfigMap
+and Secret volumes:
+- **Mounts:** each top-level directory (`/config`, `/creds`) is one read-only
+  mount. A file needs at least one directory (`/config/app.conf`, not
+  `/app.conf`).
+- **On the host:** the rendered copies are owner-only (mode 0600).
+- **Changes:** changing a referenced config or secret rolls the pod.
+- **Missing values:** a missing value shows as the instance's reason in
+  `colony get`.
+- **Clusters:** the server sends each node only the values its pods use.
+- **Storage:** configs share the secret store (mode 0600), so
+  `colony export --with-secrets` includes them and a plain export does not.
+- **Not supported:** spore pods. `tests/files.sh` covers local and cluster
+  mode.
+
 ## Volumes
 
 ```json

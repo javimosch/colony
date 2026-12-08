@@ -28,6 +28,7 @@ type Pod struct {
 	initrd string
 	guest_port int
 	volumes []string
+	files []string
 }
 
 type Inst struct {
@@ -173,7 +174,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p))))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p))))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -252,6 +253,42 @@ func check_pod(raw) (r) {
 		if !valid_env_name(env_key(e)) || !valid_name(env_val(e)) {
 			return "secrets entries are ENV_NAME=secret-name"
 		}
+	}
+	ftops := make(map[string]int)
+	fseen := make(map[string]int)
+	for _, f := range p.files {
+		dst := env_key(f)
+		src := env_val(f)
+		if index(dst, "/") != 0 || index(substr(dst, 1, len(dst)), "/") <= 0 || contains(dst, "/../") || contains(dst, "/./") || contains(dst, "//") || substr(dst, len(dst)-1, len(dst)) == "/" || contains(dst, "..") {
+			return "files entries are /dir/path/name=config:NAME or =secret:NAME (at least one directory, no ..)"
+		}
+		if (index(src, "config:") != 0 && index(src, "secret:") != 0) || !valid_name(substr(src, 7, len(src))) {
+			return "files source must be config:NAME or secret:NAME, NAME [a-z0-9-]{1,48}"
+		}
+		if has(fseen, dst) {
+			return "two files use " + dst
+		}
+		fseen[dst] = 1
+		rest := substr(dst, 1, len(dst))
+		ftops["/"+substr(rest, 0, index(rest, "/"))] = 1
+	}
+	for _, t := range keys(ftops) {
+		if t == "/usr" || t == "/app" || t == "/tmp" || t == "/proc" || t == "/dev" {
+			return "files cannot go under " + t
+		}
+		for _, b := range p.binds {
+			if split(b, ":")[1] == t {
+				return "a bind and files both use " + t
+			}
+		}
+		for _, v := range p.volumes {
+			if split(v, ":")[1] == t {
+				return "a volume and files both use " + t
+			}
+		}
+	}
+	if len(p.files) > 0 && p.runtime == "spore" {
+		return "runtime spore does not support files yet"
 	}
 	if p.kind != "" && p.kind != "service" && p.kind != "job" {
 		return "kind must be service|job"
@@ -373,6 +410,7 @@ func start(p, inst) (r) {
 		}
 		c = c + " --bind " + shq(vd+":"+vp[1]+":"+mode)
 	}
+	c = c + render_files(p, inst)
 	port := read_int(runf(inst, "port"))
 	if port > 0 {
 		c = c + " --env-set PORT=" + str(port)
@@ -763,13 +801,90 @@ func secret_path(name) (r) {
 }
 
 func missing_secret(p) (r) {
-	for _, e := range p.secrets {
-		if file_size(secret_path(env_val(e))) < 0 {
-			return env_val(e)
+	for _, k := range store_refs(p) {
+		if file_size(secret_path(k)) < 0 {
+			if index(k, "cfg.") == 0 {
+				return "config " + substr(k, 4, len(k))
+			}
+			return k
 		}
 	}
 	return ""
 }
+
+// every store entry a pod needs: env secrets plus files (config:X is stored as cfg.X)
+func store_refs(p) (r) {
+	r = []string{}
+	for _, e := range p.secrets {
+		r = append(r, env_val(e))
+	}
+	for _, f := range p.files {
+		r = append(r, file_store_name(f))
+	}
+}
+
+// "/dir/name=config:x" -> "cfg.x"; "/dir/name=secret:x" -> "x"
+func file_store_name(f) (r) {
+	src := env_val(f)
+	if index(src, "config:") == 0 {
+		return "cfg." + substr(src, 7, len(src))
+	}
+	return substr(src, 7, len(src))
+}
+
+// a store name is a secret name, or cfg.<name> for a config
+func store_name_ok(n) (r) {
+	if index(n, "cfg.") == 0 {
+		return valid_name(substr(n, 4, len(n)))
+	}
+	return valid_name(n)
+}
+
+func files_digest(p) (r) {
+	if len(p.files) == 0 {
+		return ""
+	}
+	d := ""
+	for _, f := range p.files {
+		d = d + f + "=" + sha256(read_file(secret_path(file_store_name(f)))) + ";"
+	}
+	return "|f" + sha256(d)
+}
+
+// render files into run/<inst>.files/<top>/<rest> (owner-only) and return the
+// cell bind flags, one read-only bind per top-level directory
+func render_files(p, inst) (r) {
+	r = ""
+	if len(p.files) == 0 {
+		return r
+	}
+	base := runf(inst, "files")
+	system("umask 077 && mkdir -p " + shq(base))
+	tops := make(map[string]int)
+	for _, f := range p.files {
+		dst := env_key(f)
+		rest := substr(dst, 1, len(dst))
+		top := substr(rest, 0, index(rest, "/"))
+		dir := base + "/" + substr(rest, 0, last_slash(rest))
+		system("umask 077 && mkdir -p " + shq(dir))
+		system("umask 077 && : > " + shq(base+"/"+rest))
+		write_file(base+"/"+rest, read_file(secret_path(file_store_name(f))))
+		if !has(tops, top) {
+			tops[top] = 1
+			r = r + " --bind " + shq(base+"/"+top+":/"+top+":ro")
+		}
+	}
+}
+
+func last_slash(s) (r) {
+	r = -1
+	for _, i := range upto(len(s)) {
+		if substr(s, i, i+1) == "/" {
+			r = i
+		}
+	}
+}
+
 
 // a change of any referenced secret value changes the generation
 func secrets_digest(p) (r) {
@@ -815,7 +930,9 @@ func secret_put(name, value) (r) {
 func secret_names() (r) {
 	out := []string{}
 	for _, f := range list_dir(home() + "/secrets") {
-		out = append(out, f)
+		if index(f, "cfg.") != 0 {
+			out = append(out, f)
+		}
 	}
 	return out
 }
