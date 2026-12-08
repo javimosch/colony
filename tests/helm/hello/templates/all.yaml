@@ -11,6 +11,16 @@ data:
   MESSAGE: {{ .Values.message | quote }}
 ---
 apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-scripts
+data:
+  run.sh: |
+    #!/bin/sh
+    [ -n "$MESSAGE" ] && echo "message=$MESSAGE" && echo "amp=a&&b<c"
+    exec sleep 3600
+---
+apiVersion: v1
 kind: Service
 metadata:
   name: {{ .Release.Name }}
@@ -40,9 +50,17 @@ spec:
       containers:
         - name: web
           image: busybox
-          command: ["sh", "-c", "echo message=$MESSAGE; exec sleep 3600"]
+          command: ["/scripts/run.sh"]
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
           envFrom:
             - configMapRef:
                 name: {{ .Release.Name }}-cfg
           ports:
             - containerPort: {{ .Values.port }}
+      volumes:
+        - name: scripts
+          configMap:
+            name: {{ .Release.Name }}-scripts
+            defaultMode: 0755

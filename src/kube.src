@@ -366,10 +366,16 @@ func kube_handle(req, scoped) (r) {
 		return ok_json("{\"kind\":\"APIVersions\",\"versions\":[\"v1\"],\"serverAddressByClientCIDRs\":[{\"clientCIDR\":\"0.0.0.0/0\",\"serverAddress\":\"\"}]}")
 	}
 	if pth == "/apis" {
-		return ok_json("{\"kind\":\"APIGroupList\",\"apiVersion\":\"v1\",\"groups\":[{\"name\":\"apps\",\"versions\":[{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}},{\"name\":\"batch\",\"versions\":[{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}}]}")
+		return ok_json("{\"kind\":\"APIGroupList\",\"apiVersion\":\"v1\",\"groups\":[{\"name\":\"apps\",\"versions\":[{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}},{\"name\":\"batch\",\"versions\":[{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}},{\"name\":\"policy\",\"versions\":[{\"groupVersion\":\"policy/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"policy/v1\",\"version\":\"v1\"}},{\"name\":\"networking.k8s.io\",\"versions\":[{\"groupVersion\":\"networking.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"networking.k8s.io/v1\",\"version\":\"v1\"}}]}")
 	}
 	if pth == "/apis/apps/v1" {
 		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"apps/v1\",\"resources\":[" + kube_wres("deployments", "Deployment", "deploy") + "," + kube_wres("statefulsets", "StatefulSet", "sts") + "," + kube_wres("daemonsets", "DaemonSet", "ds") + "," + kube_res("replicasets", "ReplicaSet", "rs", true) + "]}")
+	}
+	if pth == "/apis/policy/v1" {
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"policy/v1\",\"resources\":[" + kube_wres("poddisruptionbudgets", "PodDisruptionBudget", "pdb") + "]}")
+	}
+	if pth == "/apis/networking.k8s.io/v1" {
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"networking.k8s.io/v1\",\"resources\":[" + kube_wres("networkpolicies", "NetworkPolicy", "netpol") + "]}")
 	}
 	if pth == "/apis/batch/v1" {
 		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"batch/v1\",\"resources\":[" + kube_wres("jobs", "Job", "job") + "," + kube_wres("cronjobs", "CronJob", "cj") + "]}")
@@ -379,7 +385,7 @@ func kube_handle(req, scoped) (r) {
 	}
 	if index(pth, "/api/v1/") != 0 {
 		if index(pth, "/apis/") == 0 {
-			return kube_status(404, "Not Found", "colony serves core v1, apps/v1 and batch/v1")
+			return kube_status(404, "Not Found", "colony serves core v1, apps/v1, batch/v1, policy/v1 and networking.k8s.io/v1")
 		}
 		return response("", "", "")
 	}
@@ -632,6 +638,12 @@ func kube_kind(group, res) (r) {
 	if group == "apps" && res == "daemonsets" {
 		return "DaemonSet"
 	}
+	if group == "policy" && res == "poddisruptionbudgets" {
+		return "PodDisruptionBudget"
+	}
+	if group == "networking.k8s.io" && res == "networkpolicies" {
+		return "NetworkPolicy"
+	}
 	if group == "batch" && res == "jobs" {
 		return "Job"
 	}
@@ -685,11 +697,22 @@ func kube_fail(resp, what) (r) {
 	return kube_status(code, substr(resp.status, 4, len(resp.status)), what+": "+msg)
 }
 
+// the kernel for running containers inside their image, as spore VMs (the
+// image's entrypoint, or the container's command run in the image's root);
+// "" when the cluster has none: containers then run the command on host
+// binaries, and a container with no command is refused
+func kube_vm_kernel() (r) {
+	if env("COLONY_VM_KERNEL") == "" {
+		return ""
+	}
+	return env("COLONY_VM_KERNEL")
+}
+
 // apply (or with del, remove) what the object converts to
 func kube_apply(req, obj, del) (r) {
 	// configs and secrets: the object's own; pods: converted together with the
 	// namespace's stored ConfigMaps and Secrets, so their references resolve
-	cout := convert_yaml(json_to_yaml(obj), true, "")
+	cout := convert_yaml(json_to_yaml(obj), true, kube_vm_kernel())
 	if has_prefix(cout, "!") {
 		return kube_status(422, "Unprocessable Entity", substr(cout, 1, len(cout)))
 	}
@@ -702,17 +725,22 @@ func kube_apply(req, obj, del) (r) {
 	if kd != "ConfigMap" && kd != "Secret" && len(pods) > 0 {
 		all := json_to_yaml(obj)
 		for _, f := range sort(list_dir(sdir() + "/kobj")) {
-			if has_prefix(f, "configmaps."+ns+".") || has_prefix(f, "secrets."+ns+".") || has_prefix(f, "services."+ns+".") {
+			// only what colony converts: helm's release Secrets (dotted names,
+			// hundreds of kB) are kept as sent and never referenced by pods
+			if (has_prefix(f, "configmaps."+ns+".") || has_prefix(f, "secrets."+ns+".") || has_prefix(f, "services."+ns+".")) && valid_name(substr(f, index(f, ns+".")+len(ns)+1, len(f)-5)) {
 				all = all + "---\n" + json_to_yaml(read_file(sdir()+"/kobj/"+f))
 			}
 		}
-		call := convert_yaml(all, true, "")
+		call := convert_yaml(all, true, kube_vm_kernel())
 		if !has_prefix(call, "!") {
 			pods = json_items(call, ".pods")
 		}
 	}
 	if !del {
 		for _, pr := range pods {
+			if json_field(pr, ".nocmd") != "" {
+				return kube_status(422, "Unprocessable Entity", json_field(pr, ".name")+": "+json_field(pr, ".nocmd"))
+			}
 			why := check_pod(pr)
 			if why != "" {
 				return kube_status(422, "Unprocessable Entity", json_field(pr, ".name")+": "+why)
@@ -818,7 +846,7 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 		if file_size(f) <= 0 {
 			return kube_status(404, "Not Found", res+" \""+name+"\" not found")
 		}
-		if res != "serviceaccounts" && valid_name(name) {
+		if !kube_stored_only(res) && valid_name(name) {
 			bad := kube_apply(req, read_file(f), true)
 			if bad.status != "" {
 				return bad
@@ -854,7 +882,7 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 	// kept only, not turned into colony objects: ServiceAccounts, and ConfigMaps
 	// and Secrets whose names colony cannot use (helm's release Secrets
 	// sh.helm.release.v1.NAME.vN)
-	keep := res == "serviceaccounts" || !valid_name(on)
+	keep := kube_stored_only(res) || !valid_name(on)
 	if json_field(obj, ".metadata.namespace") != "" && json_field(obj, ".metadata.namespace") != ns {
 		return kube_status(400, "Bad Request", "metadata.namespace does not match the path ("+ns+")")
 	}
@@ -898,6 +926,12 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 		return response("201 Created", "application/json", obj)
 	}
 	return ok_json(obj)
+}
+
+// kinds colony keeps and serves back but does not act on (not enforced):
+// ServiceAccounts, PodDisruptionBudgets, NetworkPolicies
+func kube_stored_only(res) (r) {
+	return res == "serviceaccounts" || res == "poddisruptionbudgets" || res == "networkpolicies"
 }
 
 // a Kubernetes object name colony accepts for this resource: its own names,
@@ -1014,6 +1048,12 @@ func kube_write_route(req, scoped, pth) (r) {
 	} else if index(pth, "/apis/batch/v1/") == 0 {
 		group = "batch"
 		rest = substr(pth, 15, len(pth))
+	} else if index(pth, "/apis/policy/v1/") == 0 {
+		group = "policy"
+		rest = substr(pth, 16, len(pth))
+	} else if index(pth, "/apis/networking.k8s.io/v1/") == 0 {
+		group = "networking.k8s.io"
+		rest = substr(pth, 27, len(pth))
 	} else {
 		return response("", "", "")
 	}

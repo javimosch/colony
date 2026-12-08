@@ -6,6 +6,17 @@
   list, uninstall. New: Services and ServiceAccounts in the Kubernetes API,
   dotted names for stored-only objects, set-based label selectors on
   stored objects, `/openapi/v2` (protobuf) for helm's validation.
+- Containers run inside their image: with `COLONY_VM_KERNEL` set on the
+  server, the Kubernetes API runs every image container as a spore VM
+  (the image's entrypoint when there is no command). The stock `helm create`
+  chart and the Bitnami redis chart work. Without it, a container with no
+  command is refused with a per-container error.
+- PodDisruptionBudget (policy/v1) and NetworkPolicy (networking.k8s.io/v1),
+  stored only.
+- ConfigMap/Secret volume `defaultMode` and item `mode` execute bits.
+- YAML double-quoted `\uXXXX` escapes (helm's JSON writes `&` as `\u0026`).
+- Fix: a workload write converted helm's release Secrets too (215 kB of
+  base64 for redis): over 1 GB and a hung request.
 
 ## v1.10.0 (2026-12-08) — kubectl works against colony
 

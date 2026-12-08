@@ -26,7 +26,10 @@ export KUBECONFIG=$T/kc HELM_CACHE_HOME=$T/hc HELM_CONFIG_HOME=$T/hcfg HELM_DATA
 h() { timeout 40 helm "$@" 2>&1; }
 msg() { grep -h "message=" $T/n1/logs/web-$1.log 2>/dev/null | tail -1; }
 o=$(h install web $CH); echo "$o" | grep -q "STATUS: deployed" && waitfor '[ "$(msg 0)" = message=hello-from-helm ]' && ok "helm install: deployed, the pod reads the chart's ConfigMap" || ko "install: $o $(msg 0)"
-$C get | grep -q '"pod":"web".*"state":"Running"' && grep -q '"expose":8080' $T/s/server/pods/web.json && ok "the chart's Service becomes the pod's expose port (8080)" || ko "expose: $(cat $T/s/server/pods/web.json | head -c 300)"
+waitfor '$C get | grep -q "\"pod\":\"web\".*\"state\":\"Running\""' && grep -q '"expose":8080' $T/s/server/pods/web.json && ok "the chart's Service becomes the pod's expose port (8080)" || ko "expose: $(cat $T/s/server/pods/web.json | head -c 300)"
+grep -q "^amp=a&&b<c$" $T/n1/logs/web-0.log && ok "a ConfigMap script with defaultMode 0755 runs as the command; & and < survive helm's JSON escapes" || ko "script: $(cat $T/n1/logs/web-0.log | head -5)"
+o=$(h install bare $(dirname $CH)/nocmd); echo "$o" | grep -q "container web (image nginx:1.27) has no command.*COLONY_VM_KERNEL" && ! $C get | grep -q '"pod":"bare"' && ok "a container with no command, no VM kernel: refused, naming the container and image" || ko "nocmd: $o"
+h uninstall bare >/dev/null 2>&1
 h list | grep -q "^web .*deployed.*hello-0.1.0" && ok "helm list" || ko "list: $(h list)"
 o=$(h upgrade web $CH --set message=v2,replicaCount=2); echo "$o" | grep -q "has been upgraded" && waitfor '[ "$(msg 0)" = message=v2 ] && [ "$(msg 1)" = message=v2 ]' && ok "helm upgrade: new value, 2 replicas" || ko "upgrade: $o 0:$(msg 0) 1:$(msg 1)"
 [ "$(h history web | grep -c '^[0-9]')" = 2 ] && h history web | grep -q "^2 .*deployed" && ok "helm history: 2 revisions" || ko "history: $(h history web)"

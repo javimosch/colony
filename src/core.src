@@ -29,6 +29,7 @@ type Pod struct {
 	guest_port int
 	volumes []string
 	files []string
+	exec_files []string
 	expose_mode string
 	oci string
 	volume_mib int
@@ -267,7 +268,9 @@ func check_pod(raw) (r) {
 			return "an oci pod's volume is a whole disk: no NAME/sub/dir"
 		}
 		dst := vp[1]
-		if len(dst) < 2 || index(dst, "/") != 0 || index(substr(dst, 1, len(dst)), "/") >= 0 || dst == "/usr" || dst == "/app" && p.image != "" {
+		if p.oci != "" && guest_path_ok(dst) {
+			// an image guest mounts its disks anywhere in its own root
+		} else if len(dst) < 2 || index(dst, "/") != 0 || index(substr(dst, 1, len(dst)), "/") >= 0 || dst == "/usr" || dst == "/app" && p.image != "" {
 			return "volume target " + dst + " must be one new top-level directory (e.g. /data)"
 		}
 		if has(vseen, dst) {
@@ -294,7 +297,9 @@ func check_pod(raw) (r) {
 		}
 	}
 	for _, t := range p.scratch {
-		if len(t) < 2 || index(t, "/") != 0 || index(substr(t, 1, len(t)), "/") >= 0 || t == "/usr" || t == "/tmp" || t == "/colony" {
+		if p.oci != "" && guest_path_ok(t) {
+			// made with mkdir -p in the image guest's writable root
+		} else if len(t) < 2 || index(t, "/") != 0 || index(substr(t, 1, len(t)), "/") >= 0 || t == "/usr" || t == "/tmp" || t == "/colony" {
 			return "scratch targets are new top-level directories (e.g. /cache): emptied at every start"
 		}
 		if has(vseen, t) {
@@ -302,7 +307,7 @@ func check_pod(raw) (r) {
 		}
 		vseen[t] = 1
 	}
-	if len(p.scratch) > 0 && p.runtime == "spore" {
+	if len(p.scratch) > 0 && p.runtime == "spore" && p.oci == "" {
 		return "runtime spore has no scratch dirs (its guest filesystem is already per run)"
 	}
 	for _, b := range p.binds {
@@ -378,6 +383,13 @@ func check_pod(raw) (r) {
 		ftops["/"+substr(rest, 0, index(rest, "/"))] = 1
 	}
 	for _, t := range keys(ftops) {
+		if p.oci != "" {
+			// an image guest gets its files in its own root: /etc/nginx/... too
+			if t == "/proc" || t == "/dev" || t == "/sys" || t == "/.colony" {
+				return "files cannot go under " + t
+			}
+			continue
+		}
 		if t == "/usr" || t == "/app" || t == "/tmp" || t == "/proc" || t == "/dev" || t == "/etc" || t == "/bin" || t == "/sbin" || t == "/lib" || t == "/lib64" || t == "/sys" {
 			return "files cannot go under " + t
 		}
@@ -1250,6 +1262,9 @@ func files_digest(p) (r) {
 	for _, f := range p.files {
 		d = d + f + "=" + sha256(read_file(secret_path(file_store_name(f)))) + ";"
 	}
+	for _, x := range p.exec_files {
+		d = d + "x" + x + ";"
+	}
 	return "|f" + sha256(d)
 }
 
@@ -1272,11 +1287,37 @@ func render_files(p, inst) (r) {
 		system("umask 077 && mkdir -p " + shq(dir))
 		system("umask 077 && : > " + shq(base+"/"+rest))
 		write_file(base+"/"+rest, read_file(secret_path(file_store_name(f))))
+		if contains_str(p.exec_files, dst) {
+			system("chmod 700 " + shq(base+"/"+rest))
+		}
 		if !has(tops, top) {
 			tops[top] = 1
 			r = r + " --bind " + shq(base+"/"+top+":/"+top+":ro")
 		}
 	}
+}
+
+// a mount path inside an image guest's root: absolute, no . or .. parts,
+// not the root itself, nor /proc, /dev, /sys or colony's /.colony
+func guest_path_ok(t) (r) {
+	if len(t) < 2 || index(t, "/") != 0 || contains(t, "//") || contains(t, "/./") || contains(t, "/../") || has_suffix(t, "/..") || has_suffix(t, "/.") {
+		return false
+	}
+	for _, x := range []string{"/proc", "/dev", "/sys", "/.colony"} {
+		if t == x || has_prefix(t, x+"/") {
+			return false
+		}
+	}
+	return true
+}
+
+func contains_str(xs, s) (r) {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
 }
 
 func last_slash(s) (r) {
@@ -1670,6 +1711,12 @@ func start_spore(p, inst) (r) {
 	ram := 512
 	if p.mem != "" {
 		ram = mem_bytes(p.mem) / 1048576
+	}
+	// an image guest's root lives in RAM (initramfs): the unpacked image
+	// (about 3x the gzip initrd), plus the archive itself while it unpacks,
+	// comes on top of what the app may use
+	if p.oci != "" && p.mem != "" {
+		ram = ram + file_size(initrd)*4/1048576 + 64
 	}
 	tmo := "none"
 	if p.kind == "job" {

@@ -431,6 +431,10 @@ func oci_command(p) (r) {
 	for _, e := range p.env {
 		sc = sc + "export " + env_key(e) + "=" + shq(env_val(e)) + "; "
 	}
+	// emptyDir: the guest root is already writable and per run
+	for _, d := range p.scratch {
+		sc = sc + "mkdir -p " + shq(d) + "; "
+	}
 	if cfg.workdir != "" {
 		sc = sc + "cd " + shq(cfg.workdir) + " 2>/dev/null; "
 	}
@@ -469,6 +473,9 @@ func oci_guest_initrd(p, inst) (r) {
 		dst := env_key(f)
 		system("umask 077 && mkdir -p " + shq(x+substr(dst, 0, last_slash(dst))))
 		write_file(x+dst, read_file(secret_path(file_store_name(f))))
+		if contains_str(p.exec_files, dst) {
+			system("chmod 755 " + shq(x+dst))
+		}
 	}
 	out := runf(inst, "initrd")
 	code, _, _ := exec("umask 077 && (cd " + shq(x) + " && find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -1) > " + shq(out+".extra") + " && cat " + shq(base) + " " + shq(out+".extra") + " > " + shq(out))

@@ -23,7 +23,7 @@ req() { curl -s -m 5 -X $1 -H "Authorization: Bearer ${5:-$COLONY_TOKEN}" -H "Co
 code() { echo "$1" | awk '{print $NF}'; }
 j() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 dep() { printf '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"web"%s},"spec":{"replicas":%s,"selector":{"matchLabels":{"app":"web"}},"template":{"metadata":{"labels":{"app":"web"}},"spec":{"containers":[{"name":"web","image":"x","command":["sh","-c","echo level=$LEVEL; exec sleep 60"],"env":[{"name":"LEVEL","valueFrom":{"configMapKeyRef":{"name":"cfg","key":"LEVEL"}}}]}]}}}}' "$2" $1; }
-[ "$(curl -s -H "Authorization: Bearer $COLONY_TOKEN" $COLONY_SERVER/apis | j '",".join(g["name"] for g in d["groups"])')" = "apps,batch" ] && curl -s -H "Authorization: Bearer $COLONY_TOKEN" $COLONY_SERVER/apis/apps/v1 | grep -q '"deployments".*"create"' && ok "discovery: apps/v1 and batch/v1 with write verbs" || ko "discovery"
+[ "$(curl -s -H "Authorization: Bearer $COLONY_TOKEN" $COLONY_SERVER/apis | j '",".join(g["name"] for g in d["groups"])')" = "apps,batch,policy,networking.k8s.io" ] && curl -s -H "Authorization: Bearer $COLONY_TOKEN" $COLONY_SERVER/apis/apps/v1 | grep -q '"deployments".*"create"' && ok "discovery: apps/v1 and batch/v1 with write verbs" || ko "discovery"
 printf '{"apiVersion":"v1","kind":"ConfigMap","metadata":{"name":"cfg","namespace":"default"},"data":{"LEVEL":"debug"}}' > $T/cm.json
 o=$(req POST /api/v1/namespaces/default/configmaps $T/cm.json); [ "$(code "$o")" = 201 ] && ok "create ConfigMap: 201" || ko "cm: $o"
 dep 2 '' > $T/d.json

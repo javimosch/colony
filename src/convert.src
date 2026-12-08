@@ -40,6 +40,14 @@ func cv_lines(s) (r) {
 
 // a mount path colony can use: one top-level directory that is not a system dir
 func cv_top(mpath, vname, what, acc) (r) {
+	// an image VM keeps the chart's paths: the guest root is the image's own
+	if acc["vm"] == "1" {
+		r = mpath
+		for len(r) > 1 && has_suffix(r, "/") {
+			r = substr(r, 0, len(r)-1)
+		}
+		return r
+	}
 	bad := "/etc /usr /app /tmp /proc /dev /bin /sbin /lib /lib64 /sys /colony /"
 	rest := substr(mpath, 1, len(mpath))
 	if has_prefix(mpath, "/") && !contains(rest, "/") && rest != "" && !contains(" "+bad+" ", " "+mpath+" ") {
@@ -122,10 +130,20 @@ func cv_every(s, what, acc) (r) {
 }
 
 // probe -> command run inside the jail
-func cv_probe(m, base, pr, port_expr) (r) {
+func cv_probe(m, base, pr, port_expr, acc) (r) {
 	r = []string{}
 	if yk(m, base, pr+".exec.command") == "seq" {
-		return ystrs(m, base, pr+".exec.command")
+		if acc["vm"] != "1" {
+			return ystrs(m, base, pr+".exec.command")
+		}
+		// colony runs probes on the node, and cannot run a command inside an
+		// image guest: check the port instead, or drop the probe
+		if acc["vm_port"] == "" {
+			cv_note(acc, acc["what"], "exec probe "+json(ystrs(m, base, pr+".exec.command"))+" dropped: it would run inside the image VM, which colony cannot do, and the container has no port to check instead")
+			return r
+		}
+		cv_note(acc, acc["what"], "exec probe "+json(ystrs(m, base, pr+".exec.command"))+" replaced by a TCP check of port "+acc["vm_port"]+": colony cannot run commands inside an image VM")
+		return []string{"sh", "-c", "curl -s -m 1 -o /dev/null telnet://127.0.0.1:" + port_expr + " </dev/null; [ $? -ne 7 ]"}
 	}
 	if yk(m, base, pr+".httpGet") == "map" {
 		path := yv(m, base, pr+".httpGet.path")
@@ -182,6 +200,10 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	}
 	img := yv(m, base, c0+".image")
 	vm := img != "" && acc["kernel"] != ""
+	acc["vm"] = ""
+	if vm {
+		acc["vm"] = "1"
+	}
 	if img != "" && !vm {
 		cv_note(acc, what, "image "+img+": runs as host binaries unless converted with --kernel (then: a spore VM from the image)")
 	}
@@ -192,6 +214,9 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		}
 	} else if len(cmd) == 0 {
 		cv_note(acc, what, "no command or args (the image entrypoint is not known here): set cmd by hand, or convert with --kernel")
+		if img != "" {
+			f = f + ",\"nocmd\":" + json_quote("container "+yv(m, base, c0+".name")+" (image "+img+") has no command: running the image's own entrypoint needs a VM, and this cluster has no VM kernel (start the server with COLONY_VM_KERNEL=/path/to/vmlinuz on nodes with KVM and spore), or give the container a command")
+		}
 	}
 	f = f + ",\"cmd\":" + cv_strs(cmd) + ",\"net\":\"host\""
 	reps := 1
@@ -291,7 +316,10 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		f = f + ",\"ingress\":" + cv_strs(ig)
 	}
 	port_expr := "$PORT"
+	acc["what"] = what
+	acc["vm_port"] = ""
 	if expose > 0 && vm {
+		acc["vm_port"] = str(expose)
 		gp := parse_int(yv(m, base, c0+".ports.0.containerPort"))
 		if gp <= 0 {
 			gp = expose
@@ -372,11 +400,11 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 			cv_note(acc, what, "cpu "+cpu+" not understood, dropped")
 		}
 	}
-	rp := cv_probe(m, base, c0+".readinessProbe", port_expr)
+	rp := cv_probe(m, base, c0+".readinessProbe", port_expr, acc)
 	if len(rp) > 0 {
 		f = f + ",\"ready\":" + cv_strs(rp)
 	}
-	lp := cv_probe(m, base, c0+".livenessProbe", port_expr)
+	lp := cv_probe(m, base, c0+".livenessProbe", port_expr, acc)
 	if len(lp) > 0 {
 		f = f + ",\"probe\":" + cv_strs(lp)
 		if yv(m, base, c0+".livenessProbe.periodSeconds") != "" {
@@ -386,7 +414,7 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 			f = f + ",\"probe_fails\":" + str(parse_int(yv(m, base, c0+".livenessProbe.failureThreshold")))
 		}
 	}
-	sp := cv_probe(m, base, c0+".startupProbe", port_expr)
+	sp := cv_probe(m, base, c0+".startupProbe", port_expr, acc)
 	if len(sp) > 0 {
 		f = f + ",\"startup\":" + cv_strs(sp)
 		// kubernetes gives up after periodSeconds (10) x failureThreshold (3)
@@ -499,6 +527,7 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	vols := []string{}
 	binds := []string{}
 	files := []string{}
+	xfiles := []string{}
 	scratch := []string{}
 	vsizes := []string{}
 	vct := ""
@@ -562,14 +591,22 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 				vkey = "secret"
 			}
 			its := ykids(m, base, vp+"."+vkey+".items")
+			dx := cv_mode_x(yv(m, base, vp+"."+vkey+".defaultMode"))
 			if len(its) > 0 {
 				ip := vp + "." + vkey + ".items."
 				for _, it := range its {
 					files = append(files, top+"/"+yv(m, base, ip+it+".path")+"="+src+":"+k_name(obj+"-"+yv(m, base, ip+it+".key")))
+					im := yv(m, base, ip+it+".mode")
+					if im != "" && cv_mode_x(im) || im == "" && dx {
+						xfiles = append(xfiles, top+"/"+yv(m, base, ip+it+".path"))
+					}
 				}
 			} else if has(look, lk) {
 				for _, k := range cv_lines(look[lk]) {
 					files = append(files, top+"/"+k+"="+src+":"+k_name(obj+"-"+k))
+					if dx {
+						xfiles = append(xfiles, top+"/"+k)
+					}
 				}
 			} else {
 				cv_note(acc, what, "volume "+vn+": "+src+" "+obj+" not in the input (its keys are unknown): dropped")
@@ -616,6 +653,9 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	if len(binds) > 0 {
 		f = f + ",\"binds\":" + cv_strs(binds)
 	}
+	if len(xfiles) > 0 {
+		f = f + ",\"exec_files\":" + cv_strs(xfiles)
+	}
 	if len(files) > 0 {
 		f = f + ",\"files\":" + cv_strs(files)
 	}
@@ -625,6 +665,23 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	}
 	acc["pods"] = acc["pods"] + "\n{" + f + "}"
 	acc["podnames"] = acc["podnames"] + "\n" + name
+}
+
+// does a Kubernetes file mode (0755 octal, or 493 decimal as YAML may give
+// it) have an execute bit
+func cv_mode_x(s) (r) {
+	if s == "" {
+		return false
+	}
+	n := 0
+	if has_prefix(s, "0") {
+		for _, ch := range split(substr(s, 1, len(s)), "") {
+			n = n*8 + parse_int(ch)
+		}
+	} else {
+		n = parse_int(s)
+	}
+	return n/64%2 == 1 || n/8%2 == 1 || n%2 == 1
 }
 
 // -> the conversion as JSON; with_secrets puts secret values in it

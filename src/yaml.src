@@ -206,6 +206,17 @@ func y_unquote(t) (r) {
 					r = r + "\t"
 				} else if e == "r" {
 					r = r + "\r"
+				} else if e == "u" && i+6 <= len(s) {
+					// \uXXXX (JSON escapes & < > this way), with a surrogate pair
+					// taken whole
+					n := 6
+					hs := to_lower(substr(s, i+2, i+4))
+					if i+12 <= len(s) && substr(s, i+6, i+8) == "\\u" && (hs == "d8" || hs == "d9" || hs == "da" || hs == "db") {
+						n = 12
+					}
+					r = r + json_unquote("\""+substr(s, i, i+n)+"\"")
+					i = i + n
+					continue
 				} else {
 					r = r + e
 				}

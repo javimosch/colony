@@ -208,9 +208,21 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   not turned into colony configs or secrets. Label selectors on stored
   objects support `=`, `!=`, `in`, `notin`, `key` and `!key`. Services
   are stored and folded into the pods they select (the expose port), and
-  changing one re-applies the namespace's workloads. ServiceAccounts are
-  stored only. Containers need a `command`: charts that rely on an image's
-  entrypoint (most public charts) need runtime spore with `oci`.
+  changing one re-applies the namespace's workloads. ServiceAccounts,
+  PodDisruptionBudgets and NetworkPolicies are stored only (not enforced).
+- **Containers run inside their image** when the server is started with
+  `COLONY_VM_KERNEL=/path/to/vmlinuz` (nodes need KVM and spore): every
+  container with an image becomes a spore VM booted from that image, using
+  the image's entrypoint when the container has no command. The stock
+  `helm create` chart and the Bitnami redis chart install and run this way
+  (`tests/helm-vm.sh`, needs Docker Hub; ~90 s). In a VM, mounts keep the
+  chart's paths, ConfigMap `defaultMode`/`mode` execute bits apply, emptyDirs
+  are plain directories, guest RAM is the memory limit plus room for the
+  unpacked image, and exec probes become TCP checks of the pod's port (colony
+  cannot run a command inside the guest; with no port they are dropped, with
+  a note). Without `COLONY_VM_KERNEL`, a container's command runs on the
+  node's own binaries, and a container with no command is refused with an
+  error naming it and its image.
 - `kubectl cp` works both ways (tar over exec; the pod needs `tar`, which
   the host's `/usr` provides to cell pods).
 - `kubectl port-forward` works (kubectl 1.31 or later, which tunnels
