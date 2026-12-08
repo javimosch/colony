@@ -527,8 +527,30 @@ A `kind: "job"` pod runs each replica to completion. Exit 0 gives `Succeeded`.
 A non-zero exit is retried with backoff up to `backoff_limit` times (default 3),
 then the instance is `Failed`. `get` shows `exit_code` (from cell's status
 file) and `runs`. With `every_s`, a succeeded job runs again that many seconds
-after it finished: a simple interval schedule, not cron syntax. Changing the
-spec reruns a finished job. Jobs cannot `expose` a port.
+after it finished: a simple interval. Changing the spec reruns a finished
+job. Jobs cannot `expose` a port.
+
+**Cron schedules** (CronJob):
+
+```json
+{"name":"report","kind":"job","cmd":["./report.sh"],
+ "schedule":"0 3 * * 1-5","tz":"Europe/Paris","concurrency":"Forbid"}
+```
+
+- **Syntax:** five fields (minute hour day month weekday) with `*`, lists,
+  ranges and steps, or `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`.
+  When day and weekday are both set, either matches, as in standard cron.
+- **Zone:** `tz` is `UTC` (the default, as in Kubernetes), `local`, or a zone
+  name.
+- **When it runs:** never on apply, only when a scheduled minute arrives.
+  Missed minutes within 7 days (the agent was down) give one catch-up run.
+  A failed run is retried within `backoff_limit`; the next scheduled time
+  runs regardless.
+- **Overlap:** `concurrency: Forbid` (default) skips a run while the last one
+  is still going; `Replace` stops it and starts a new one.
+- **Check a schedule:** `colony cron "0 3 * * 1-5" --tz Europe/Paris --count 5`
+  prints the next run times.
+- `convert` keeps a CronJob's `schedule`, `timeZone` and `concurrencyPolicy`.
 
 ## Config and secrets (M6)
 

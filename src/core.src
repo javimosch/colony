@@ -37,6 +37,9 @@ type Pod struct {
 	cpu string
 	port int
 	ingress []string
+	schedule string
+	tz string
+	concurrency string
 }
 
 type Inst struct {
@@ -360,6 +363,20 @@ func check_pod(raw) (r) {
 	if p.kind == "job" && p.expose > 0 {
 		return "a job cannot expose a port"
 	}
+	if p.schedule != "" {
+		if p.kind != "job" || p.every_s > 0 {
+			return "schedule is for kind: job, instead of every_s"
+		}
+		if cron_fields(p.schedule) == "" {
+			return "schedule is cron: 5 fields (minute hour day month weekday) with * , - / or @hourly @daily @weekly @monthly @yearly"
+		}
+	}
+	if p.tz != "" && (p.schedule == "" || !tz_ok(p.tz)) {
+		return "tz goes with a schedule: UTC, local or a zone name such as Europe/Paris"
+	}
+	if p.concurrency != "" && (p.schedule == "" || (p.concurrency != "Forbid" && p.concurrency != "Replace")) {
+		return "concurrency goes with a schedule: Forbid (default: skip a run while one is going) or Replace"
+	}
 	if p.every_s < 0 || (p.every_s > 0 && p.kind != "job") {
 		return "every_s is for kind: job (seconds between successful runs)"
 	}
@@ -566,6 +583,8 @@ func stop(inst) {
 	remove(runf(inst, "rlast"))
 	remove(runf(inst, "started"))
 	remove(runf(inst, "slast"))
+	remove(runf(inst, "cronlast"))
+	remove(runf(inst, "cronpend"))
 	remove(runf(inst, "port2"))
 	remove(runf(inst, "hosts"))
 	clear_tree(runf(inst, "files"))
@@ -742,6 +761,16 @@ func reconcile_list(want) (r) {
 				system("kill -TERM " + str(pid) + " 2>/dev/null")
 				actions = actions + 1
 			}
+			if p.kind == "job" && p.schedule != "" && cron_due(p, inst, now) {
+				// a run is due while the last one is still going
+				if p.concurrency == "Replace" {
+					write_file(runf(inst, "cronpend"), "1")
+					system("kill -TERM " + str(pid) + " 2>/dev/null")
+					actions = actions + 1
+				} else {
+					eprintln("{\"cron\":\"skipped\",\"instance\":" + json_quote(inst) + ",\"why\":\"still running (concurrency Forbid)\"}")
+				}
+			}
 			continue
 		}
 		prev := stateful_prev(p, inst)
@@ -750,7 +779,11 @@ func reconcile_list(want) (r) {
 			continue
 		}
 		restarts := read_int(runf(inst, "restarts"))
-		if p.kind == "job" && read_file(runf(inst, "pod")) != "" {
+		if p.kind == "job" && p.schedule != "" {
+			if !cron_should_start(p, inst, now) {
+				continue
+			}
+		} else if p.kind == "job" && read_file(runf(inst, "pod")) != "" {
 			if !job_should_run(p, inst, now) {
 				continue
 			}
@@ -1586,4 +1619,268 @@ func oci_gen(p) (r) {
 		return ""
 	}
 	return "|o" + p.oci
+}
+
+// ---- cron schedules (kind job + schedule) ----
+
+// one field as a string of 0/1 flags for lo..hi, or "" when it does not parse
+func cron_set(f, lo, hi) (r) {
+	flags := []string{}
+	for _, k := range upto(hi + 1) {
+		flags = append(flags, "0")
+	}
+	for _, part := range split(f, ",") {
+		step := 1
+		si := index(part, "/")
+		if si >= 0 {
+			step = cron_num(substr(part, si+1, len(part)))
+			part = substr(part, 0, si)
+			if step <= 0 {
+				return ""
+			}
+		}
+		a := lo
+		b := hi
+		if part == "*" {
+			a = lo
+		} else if index(part, "-") > 0 {
+			a = cron_num(substr(part, 0, index(part, "-")))
+			b = cron_num(substr(part, index(part, "-")+1, len(part)))
+		} else {
+			a = cron_num(part)
+			b = a
+			if si >= 0 {
+				b = hi
+			}
+		}
+		if a < lo || b > hi || a > b {
+			return ""
+		}
+		v := a
+		for v <= b {
+			flags[v] = "1"
+			v = v + step
+		}
+	}
+	return join(flags, "")
+}
+
+func cron_num(s) (r) {
+	if s == "" || len(s) > 4 {
+		return -1
+	}
+	for _, i := range upto(len(s)) {
+		if !contains("0123456789", substr(s, i, i+1)) {
+			return -1
+		}
+	}
+	return parse_int(s)
+}
+
+// the five sets joined by "|" (weekday 7 folded to 0), or ""
+func cron_fields(e) (r) {
+	e = trim(e)
+	if e == "@hourly" {
+		e = "0 * * * *"
+	} else if e == "@daily" || e == "@midnight" {
+		e = "0 0 * * *"
+	} else if e == "@weekly" {
+		e = "0 0 * * 0"
+	} else if e == "@monthly" {
+		e = "0 0 1 * *"
+	} else if e == "@yearly" || e == "@annually" {
+		e = "0 0 1 1 *"
+	}
+	f := []string{}
+	for _, x := range split(e, " ") {
+		if x != "" {
+			f = append(f, x)
+		}
+	}
+	if len(f) != 5 {
+		return ""
+	}
+	mi := cron_set(f[0], 0, 59)
+	ho := cron_set(f[1], 0, 23)
+	dm := cron_set(f[2], 1, 31)
+	mo := cron_set(f[3], 1, 12)
+	dw := cron_set(f[4], 0, 7)
+	if mi == "" || ho == "" || dm == "" || mo == "" || dw == "" {
+		return ""
+	}
+	if substr(dw, 7, 8) == "1" {
+		dw = "1" + substr(dw, 1, 8)
+	}
+	// standard cron: when both day fields are restricted, either may match
+	both := "0"
+	if f[2] != "*" && f[4] != "*" {
+		both = "1"
+	}
+	return mi + "|" + ho + "|" + dm + "|" + mo + "|" + dw + "|" + both
+}
+
+// does epoch minute m (already shifted to the zone) match the sets?
+func cron_match(sets, m) (r) {
+	s := split(sets, "|")
+	days := m / 1440
+	md := m % 1440
+	mi := md % 60
+	ho := md / 60
+	// civil date from days since 1970-01-01 (Hinnant)
+	z := days + 719468
+	era := z / 146097
+	doe := z - era*146097
+	yoe := (doe - doe/1460 + doe/36524 - doe/146096) / 365
+	doy := doe - (365*yoe + yoe/4 - yoe/100)
+	mp := (5*doy + 2) / 153
+	d := doy - (153*mp+2)/5 + 1
+	mo := mp + 3
+	if mp >= 10 {
+		mo = mp - 9
+	}
+	dw := (days + 4) % 7
+	if substr(s[0], mi, mi+1) != "1" || substr(s[1], ho, ho+1) != "1" || substr(s[3], mo, mo+1) != "1" {
+		return false
+	}
+	dmok := substr(s[2], d, d+1) == "1"
+	dwok := substr(s[4], dw, dw+1) == "1"
+	if s[5] == "1" {
+		return dmok || dwok
+	}
+	return dmok && dwok
+}
+
+func tz_ok(tz) (r) {
+	if tz == "UTC" || tz == "local" {
+		return true
+	}
+	if contains(tz, "..") || has_prefix(tz, "/") || contains(tz, " ") {
+		return false
+	}
+	return file_size("/usr/share/zoneinfo/"+tz) > 0
+}
+
+// the zone's offset from UTC in minutes, now
+func tz_offset_min(tz) (r) {
+	if tz == "" || tz == "UTC" {
+		return 0
+	}
+	c := "date +%z"
+	if tz != "local" {
+		c = "TZ=" + shq(tz) + " date +%z"
+	}
+	_, out, _ := exec(c)
+	o := trim(out)
+	if len(o) != 5 {
+		return 0
+	}
+	v := parse_int(substr(o, 1, 3))*60 + parse_int(substr(o, 3, 5))
+	if has_prefix(o, "-") {
+		v = 0 - v
+	}
+	return v
+}
+
+// true once per scheduled minute that passed since the last check (missed
+// minutes within 7 days are caught up once). The first check only starts
+// the clock: a schedule never fires on apply.
+func cron_due(p, inst, now) (r) {
+	nm := now / cron_tick_ms()
+	last := read_int(runf(inst, "cronlast"))
+	if last <= 0 {
+		write_file(runf(inst, "cronlast"), str(nm))
+		return false
+	}
+	if nm <= last {
+		return false
+	}
+	write_file(runf(inst, "cronlast"), str(nm))
+	sets := cron_fields(p.schedule)
+	off := tz_offset_min(p.tz)
+	from := last + 1
+	if nm-from > 10080 {
+		from = nm - 10080
+	}
+	m := from
+	for m <= nm {
+		if cron_match(sets, m+off) {
+			return true
+		}
+		m = m + 1
+	}
+	return false
+}
+
+// the length of a cron minute: 60000, shorter only for tests
+func cron_tick_ms() (r) {
+	t := parse_int(env("COLONY_CRON_TICK_MS"))
+	if t <= 0 {
+		return 60000
+	}
+	return t
+}
+
+func two(n) (r) {
+	if n < 10 {
+		return "0" + str(n)
+	}
+	return str(n)
+}
+
+// epoch minute -> 2026-12-08T03:00 (no zone suffix: the caller knows it)
+func cron_iso(m) (r) {
+	days := m / 1440
+	md := m % 1440
+	z := days + 719468
+	era := z / 146097
+	doe := z - era*146097
+	yoe := (doe - doe/1460 + doe/36524 - doe/146096) / 365
+	y := yoe + era*400
+	doy := doe - (365*yoe + yoe/4 - yoe/100)
+	mp := (5*doy + 2) / 153
+	d := doy - (153*mp+2)/5 + 1
+	mo := mp + 3
+	if mp >= 10 {
+		mo = mp - 9
+		y = y + 1
+	}
+	return str(y) + "-" + two(mo) + "-" + two(d) + "T" + two(md/60) + ":" + two(md%60)
+}
+
+// the next n run times after epoch second from, in the zone's wall clock
+func cron_next(expr, tz, from, n) (r) {
+	sets := cron_fields(expr)
+	out := []string{}
+	m := (from+tz_offset_min(tz)*60)/60 + 1
+	lim := m + 366*1440*4
+	for m < lim && len(out) < n {
+		if cron_match(sets, m) {
+			out = append(out, cron_iso(m))
+		}
+		m = m + 1
+	}
+	return out
+}
+
+// a scheduled job whose instance is not running: start it when a run is due,
+// or to retry a failed run within backoff_limit
+func cron_should_start(p, inst, now) (r) {
+	if read_file(runf(inst, "pod")) != "" {
+		job_should_run(p, inst, now)
+		d := trim(read_file(runf(inst, "done")))
+		if d == "" && read_int(runf(inst, "fails")) > 0 && file_size(runf(inst, "cronpend")) < 0 {
+			// a failed run being retried
+			return now-read_int(runf(inst, "last")) >= backoff_ms(read_int(runf(inst, "fails"))-1)
+		}
+	}
+	if file_size(runf(inst, "cronpend")) >= 0 || cron_due(p, inst, now) {
+		remove(runf(inst, "cronpend"))
+		remove(runf(inst, "done"))
+		remove(runf(inst, "fails"))
+		return true
+	}
+	if read_file(runf(inst, "pod")) == "" {
+		write_file(runf(inst, "reason"), "waiting for schedule "+p.schedule)
+	}
+	return false
 }

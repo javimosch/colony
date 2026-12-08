@@ -119,6 +119,7 @@ func help_json() (r) {
 		"\"drain\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"events\":{\"args\":[\"[prefix]\"],\"flags\":[],\"auth\":true}," +
 		"\"volumes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
+		"\"cron\":{\"args\":[\"schedule\"],\"flags\":[\"--tz <zone>\",\"--count <n>\",\"--from <epoch s>\"],\"auth\":false}," +
 		"\"registry set|delete|list\":{\"args\":[\"host\"],\"flags\":[],\"auth\":true,\"stdin\":\"user:password for set\"}," +
 		"\"pull\":{\"args\":[\"image\"],\"flags\":[],\"auth\":false}," +
 		"\"convert\":{\"args\":[],\"flags\":[\"-f FILE|-\",\"--dir DIR\",\"--with-secrets\",\"--kernel PATH\"],\"auth\":false}," +
@@ -252,6 +253,24 @@ func main() {
 			}
 			println(out)
 		}
+	} else if c == "cron" {
+		// check a schedule: colony cron "0 3 * * 1-5" [--tz Europe/Paris] [--count 5]
+		if len(a) < 3 || cron_fields(a[2]) == "" {
+			die(85, "invalid_value", "cron needs a schedule: 5 fields or @hourly/@daily/@weekly/@monthly/@yearly", "colony cron \"0 3 * * 1-5\" --tz Europe/Paris")
+		}
+		ctz := flag(a, "--tz", "UTC")
+		if !tz_ok(ctz) {
+			die(85, "invalid_value", "unknown zone "+ctz, "colony cron \"@daily\" --tz Europe/Paris")
+		}
+		cn := parse_int(flag(a, "--count", "5"))
+		if cn <= 0 || cn > 100 {
+			cn = 5
+		}
+		from := parse_int(flag(a, "--from", "0"))
+		if from <= 0 {
+			from = now_ms() / 1000
+		}
+		println("{\"schedule\":" + json_quote(a[2]) + ",\"tz\":" + json_quote(ctz) + ",\"next\":" + json(cron_next(a[2], ctz, from, cn)) + "}")
 	} else if c == "registry" {
 		// logins for private registries: colony registry set HOST < "user:password"
 		rsub := ""

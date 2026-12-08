@@ -208,9 +208,31 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		js := "spec"
 		if kind == "CronJob" {
 			js = "spec.jobTemplate.spec"
-			ev := cv_every(yv(m, base, "spec.schedule"), what, acc)
-			if ev > 0 {
-				f = f + ",\"every_s\":" + str(ev)
+			sch := trim(yv(m, base, "spec.schedule"))
+			if cron_fields(sch) != "" {
+				f = f + ",\"schedule\":" + json_quote(sch)
+			} else {
+				ev := cv_every(sch, what, acc)
+				if ev > 0 {
+					f = f + ",\"every_s\":" + str(ev)
+				}
+			}
+			tzn := yv(m, base, "spec.timeZone")
+			if tzn != "" && cron_fields(sch) != "" {
+				if tz_ok(tzn) {
+					f = f + ",\"tz\":" + json_quote(tzn)
+				} else {
+					cv_note(acc, what, "timeZone "+tzn+" is not known on this machine: UTC used")
+				}
+			}
+			cp := yv(m, base, "spec.concurrencyPolicy")
+			if cp == "Replace" && cron_fields(sch) != "" {
+				f = f + ",\"concurrency\":\"Replace\""
+			} else if cp == "Allow" {
+				cv_note(acc, what, "concurrencyPolicy Allow: colony runs one at a time (Forbid)")
+			}
+			if yv(m, base, "spec.suspend") == "true" {
+				cv_note(acc, what, "suspend: true dropped: do not apply it until it should run")
 			}
 		}
 		if yv(m, base, js+".backoffLimit") != "" {

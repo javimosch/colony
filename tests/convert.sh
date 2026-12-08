@@ -96,17 +96,17 @@ $C convert -f $T/app.yaml > $T/out.json; out=$(cat $T/out.json)
 p() { python3 -c "import json,sys; d=json.load(open('$T/out.json')); print($1)"; }
 [ "$(p "len(d['pods'])")" = 2 ] && ok "two workloads converted" || ko "pods: $out"
 [ "$(p "d['pods'][0]['expose']")" = $SP ] && ok "Service matched by a dotted label key" || ko "expose"
-[ "$(p "d['pods'][1]['every_s']")" = 300 ] && ok "CronJob */5 -> every_s 300" || ko "every_s"
+[ "$(p "d['pods'][1]['schedule']")" = '*/5 * * * *' ] && ok "CronJob */5 keeps its cron schedule" || ko "schedule"
 p "'\n'.join(d['notes'])" | grep -q "sidecar dropped" && p "'\n'.join(d['notes'])" | grep -q "Ingress/web: not converted" && p "'\n'.join(d['notes'])" | grep -q "rewritten to follow the moved mount" && ok "notes: dropped sidecar, Ingress, moved mount" || ko "notes: $(p "d['notes']")"
 ! grep -q s3cr3t $T/out.json && ok "secret values hidden without --with-secrets" || ko "secret leaked"
 printf 'a: [1,\n' | $C convert -f - >/dev/null 2>&1; [ $? = 85 ] && ok "unreadable YAML -> 85" || ko "bad yaml code"
 $C convert -f $T/app.yaml --dir $T/out --with-secrets >/dev/null || ko "convert --dir"
 [ "$(stat -c %a $T/out/secrets/db-password)" = 600 ] && [ "$(cat $T/out/secrets/db-password)" = s3cr3t ] && ok "--with-secrets writes owner-only secret files" || ko "secret file"
 (cd $T && PATH=$(dirname $C):$PATH sh out/apply.sh >/dev/null) && ok "generated apply.sh runs" || ko "apply.sh"
-$C agent --interval 200 2>/dev/null & AG=$!
+COLONY_CRON_TICK_MS=1000 $C agent --interval 200 2>/dev/null & AG=$!
 waitfor '[ "$($C get | grep -o "\"ready\":true" | wc -l)" -ge 2 ]' && ok "both replicas ready (readiness probe converted)" || ko "ready: $($C get)"
 grep -q "hello from a configmap" $T/logs/web-0.log && ok "ConfigMap file mounted at the rewritten path" || ko "conf: $(head -3 $T/logs/web-0.log)"
 grep -q "pw=s3cr3t level=debug" $T/logs/web-0.log && ok "secretKeyRef and configMapKeyRef env arrive" || ko "env: $(head -3 $T/logs/web-0.log)"
 curl -sf -m 2 http://127.0.0.1:$SP/ >/dev/null && ok "Service port answers through colony's proxy" || ko "service"
-waitfor 'grep -q tick-ran $T/logs/tick-0.log 2>/dev/null' && ok "CronJob ran as a colony job" || ko "job"
+waitfor 'grep -q tick-ran $T/logs/tick-0.log 2>/dev/null' && ok "CronJob ran on its schedule (a cron minute shortened to 1 s)" || ko "job"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

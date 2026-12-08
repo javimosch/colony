@@ -10,6 +10,10 @@
 - Ingress: `--ingress-port` on agent/node; pods declare `ingress` host/path
   routes; `convert` maps Kubernetes Ingress.
 - Service names now resolve to the cluster IP instead of the node address.
+- Cron schedules for jobs: `schedule`, `tz`, `concurrency` (Forbid/Replace),
+  catch-up of missed runs, `colony cron` to check one; `convert` keeps a
+  CronJob's schedule, timeZone and concurrencyPolicy.
+- A node port that another process already holds is skipped.
 
 ## v1.8.0 (2026-12-08) — StatefulSet and DaemonSet modes
 
