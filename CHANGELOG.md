@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.6.0 (2026-12-08) — private registries, up to four volumes per OCI pod
 
 - Private registries: `colony registry set|delete|list`; logins used for
   Bearer token requests or Basic auth, kept in the secret store, shipped only

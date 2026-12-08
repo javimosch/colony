@@ -16,7 +16,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 - **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
 - **Sidecars:** each sidecar becomes its own pod.
 
-## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% now
+## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0
 
 | Kubernetes feature | colony at v1.5.0 (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
@@ -39,7 +39,7 @@ The estimate before the work was 55–60%. v1.4.0 came out at about 50%,
 because an `oci` pod could not have volumes, secrets or files. In v1.5.0
 they can: one volume (an ext4 disk), secrets and files. A real
 `redis:7-alpine` kept its data across a restart. That puts v1.5.0 at
-about 55%. After v1.5.0, private registries and up to four volumes per image
+about 55%. In v1.6.0, private registries and up to four volumes per image
 pod raised the images and volumes rows. The overall estimate is about 57%:
 two rows are a small part of the whole.
 
@@ -84,4 +84,4 @@ Roughly by impact:
 - **Workload details:** StatefulSet identity and per-replica storage, true
   DaemonSets, CPU limits, a startup probe.
 
-Private registries and up to four volumes per image pod are done (unreleased).
+Private registries and up to four volumes per image pod are done in v1.6.0.
