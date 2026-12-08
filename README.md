@@ -128,6 +128,19 @@ curl -H "Authorization: Bearer $ADMIN" -d '{"title":"hi"}' http://NODE:7799/v1/s
 - token rotation: `colony secret set bkn-admin` rolls the pod, the new token
   works, the old one is refused, and the data is still there
 
+## Example: grange (document database), crash test
+
+[grange](https://github.com/javimosch/grange) as a colony service
+([examples/grange.json](examples/grange.json)). The token comes from the colony
+secret `grange-token` (through `GRANGE_TOKEN`, never in argv), and the database
+lives in the volume `gdata`. `tests/ex-grange.sh` keeps a writer putting
+documents and kills the database with SIGKILL partway through. colony restarts
+it, and every acknowledged write must still be readable. In repeated runs, all
+of 312–361 acknowledged writes survived each time. The count can be one higher
+than the acknowledged writes: a write was committed but its reply was lost in
+the kill. Known issue: grange prints its token in its startup log line, so the
+secret ends up in the instance log (`colony logs`).
+
 ## Feedback, update, install (M18)
 
 ```sh

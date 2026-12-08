@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Example: grange as a colony service with a crash test (`examples/grange.json`,
+  `tests/ex-grange.sh`): SIGKILL during writes, restart by colony, no
+  acknowledged write lost.
+
 - Example: bkn as a colony service (`examples/bkn.json`, `tests/ex-bkn.sh`):
   three secrets, a volume, an encrypted KV value, and admin-token rotation
   through `colony secret set`.

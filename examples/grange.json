@@ -1,0 +1,1 @@
+{"name":"grange","cmd":["sh","-c","exec /grange/grange serve --db /data/db --port $PORT"],"binds":["/srv/grange/bin:/grange:ro"],"volumes":["gdata:/data"],"secrets":["GRANGE_TOKEN=grange-token"],"net":"host","expose":8801,"mem":"512M","ready":["sh","-c","curl -sf -m 1 http://127.0.0.1:$PORT/health"]}
