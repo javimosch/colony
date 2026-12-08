@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `kubectl logs` (`-f`, `--tail`, `deploy/NAME` via `labelSelector`) and
+  `kubectl get -w` (watch: ADDED, MODIFIED and DELETED events, also as
+  tables).
 - kubectl `edit`, `label`, `scale` and `patch`: strategic merge, JSON
   merge and JSON patch on stored objects, and the `/scale` subresource.
   A minimal OpenAPI v3 lets kubectl validate on the server. The whole

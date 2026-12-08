@@ -181,7 +181,11 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   Deployments and StatefulSets.
 - In strategic merge, lists of objects are merged by `name` (or
   `containerPort`, `mountPath`), and `$patch: delete` removes an item.
-- Pods themselves are read-only. There is no `watch`.
+- `kubectl logs` (`-f`, `--tail`, `deploy/NAME`) and `kubectl get -w` work.
+  Watches poll every 0.5 s and send ADDED, MODIFIED and DELETED events.
+  `logs -f` ends when the pod goes away.
+- Pods themselves are read-only. `exec` and `port-forward` are not
+  available yet.
 - Checked with kubectl v1.37.3 (`tests/kubectl.sh`, which skips when
   kubectl is missing): `apply -f`, re-`apply`, `apply --server-side`, `get`,
   `label`, `scale`, `edit`, `patch --type=json`, `get -o yaml | replace`

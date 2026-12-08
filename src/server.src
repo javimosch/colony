@@ -1078,8 +1078,20 @@ func node_handle(req) (r) {
 		if !valid_name(inst) {
 			return jerr("400 Bad Request", "bad instance name")
 		}
-		if file_size(home()+"/logs/"+inst+".log") < 0 {
+		lf := home() + "/logs/" + inst + ".log"
+		if file_size(lf) < 0 {
 			return jerr("404 Not Found", "no log for "+inst+" on this node")
+		}
+		// following (kubectl logs -f): the size, then the bytes from an offset
+		if query(req, "size") == "1" {
+			return ok_text(str(file_size(lf)))
+		}
+		if query(req, "off") != "" {
+			off := parse_int(query(req, "off"))
+			if off > file_size(lf) {
+				off = 0
+			}
+			return response("200 OK", "text/plain", bytes_str(read_file_at(lf, off, 1048576)))
 		}
 		return ok_text(log_tail(inst, tail_param(query(req, "tail"))))
 	}

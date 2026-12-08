@@ -137,7 +137,25 @@ func kube_pod_row(i, p) (r) {
 	return kube_row([]string{json_quote(i.name), json_quote(rd), json_quote(st), str(i.restarts), json_quote(kube_age(ts)), json_quote(i.node)}, i.name, ns_of(p), ts)
 }
 
+// pods carry one label, app=<colony pod>; equality selectors only
+func kube_sel_ok(sel, p) (r) {
+	for _, t := range split(replace(url_decode(sel), "==", "="), ",") {
+		t = trim(t)
+		if t == "" {
+			continue
+		}
+		if t != "app="+p.name {
+			return false
+		}
+	}
+	return true
+}
+
 func kube_pods_as(ns, name, table) (r) {
+	return kube_pods_sel(ns, name, table, "")
+}
+
+func kube_pods_sel(ns, name, table, sel) (r) {
 	pods := load_pods_in(sdir() + "/pods")
 	byname := make(map[string]int)
 	k := 0
@@ -151,7 +169,7 @@ func kube_pods_as(ns, name, table) (r) {
 			continue
 		}
 		p := pods[byname[i.pod]]
-		if (ns == "" || ns_of(p) == ns) && (name == "" || name == i.name) {
+		if (ns == "" || ns_of(p) == ns) && (name == "" || name == i.name) && kube_sel_ok(sel, p) {
 			if table {
 				r = append(r, kube_pod_row(i, p))
 			} else {
@@ -246,11 +264,27 @@ func kube_handle(req, scoped) (r) {
 	parts := split(substr(pth, 8, len(pth)), "/")
 	tb := kube_wants_table(req)
 	podcols := []string{kube_col("Name", "string"), kube_col("Ready", "string"), kube_col("Status", "string"), kube_col("Restarts", "integer"), kube_col("Age", "string"), kube_col("Node", "string")}
+	if parts[0] == "pods" && len(parts) == 1 && kube_watching(req) {
+		return kube_watch(req, "", "pods", scoped)
+	}
+	if parts[0] == "namespaces" && len(parts) == 3 && parts[2] == "pods" && kube_watching(req) {
+		if scoped != "" && parts[1] != scoped {
+			return kube_status(403, "Forbidden", "this token sees only namespace "+scoped)
+		}
+		return kube_watch(req, "", "pods", parts[1])
+	}
+	if parts[0] == "namespaces" && len(parts) == 5 && parts[2] == "pods" && parts[4] == "log" {
+		if scoped != "" && parts[1] != scoped {
+			return kube_status(403, "Forbidden", "this token sees only namespace "+scoped)
+		}
+		return kube_logs(req, parts[1], parts[3])
+	}
+	sel := query(req, "labelSelector")
 	if parts[0] == "pods" && len(parts) == 1 {
 		if tb {
-			return kube_table(podcols, kube_pods_as(scoped, "", true))
+			return kube_table(podcols, kube_pods_sel(scoped, "", true, sel))
 		}
-		return kube_list("PodList", kube_pods(scoped, ""))
+		return kube_list("PodList", kube_pods_sel(scoped, "", false, sel))
 	}
 	if parts[0] == "namespaces" && len(parts) >= 3 && parts[2] == "pods" {
 		if scoped != "" && parts[1] != scoped {
@@ -258,9 +292,9 @@ func kube_handle(req, scoped) (r) {
 		}
 		if len(parts) == 3 {
 			if tb {
-				return kube_table(podcols, kube_pods_as(parts[1], "", true))
+				return kube_table(podcols, kube_pods_sel(parts[1], "", true, sel))
 			}
-			return kube_list("PodList", kube_pods(parts[1], ""))
+			return kube_list("PodList", kube_pods_sel(parts[1], "", false, sel))
 		}
 		if len(parts) == 4 && tb {
 			rows := kube_pods_as(parts[1], parts[3], true)
@@ -276,6 +310,9 @@ func kube_handle(req, scoped) (r) {
 	}
 	if scoped != "" {
 		return kube_status(403, "Forbidden", "this token sees only pods in namespace "+scoped)
+	}
+	if parts[0] == "nodes" && len(parts) == 1 && kube_watching(req) {
+		return kube_watch(req, "", "nodes", "")
 	}
 	if parts[0] == "nodes" {
 		now := now_ms()
@@ -595,6 +632,9 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 	if ns != "" && !valid_name(ns) || name != "" && !valid_name(name) {
 		return kube_status(400, "Bad Request", "bad namespace or name")
 	}
+	if req.method == "GET" && name == "" && kube_watching(req) {
+		return kube_watch(req, group, res, ns)
+	}
 	if req.method == "GET" && name == "" {
 		items := []string{}
 		for _, f := range sort(list_dir(sdir() + "/kobj")) {
@@ -788,4 +828,170 @@ func kube_openapi(group, base, resources) (r) {
 		paths = append(paths, "\""+base+"/namespaces/{namespace}/"+res+"\":{\"post\":"+op+"}")
 	}
 	return "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"colony\",\"version\":\"v1.30.0-colony\"},\"paths\":{" + join(paths, ",") + "}}"
+}
+
+// ---- kubectl logs (-f, --tail) ----
+
+func kube_node_log(inst, q) (st, out) {
+	nm := trim(read_file(sdir() + "/assign/" + inst))
+	n := parse(read_file(sdir()+"/nodes/"+nm+".json"), NodeStatus{})
+	if nm == "" || n.api_port <= 0 {
+		return 404, ""
+	}
+	s, o, e := http_request("GET", "http://"+n.addr+":"+str(n.api_port)+"/v1/logs/"+inst+q, []string{"Authorization: Bearer " + node_token_for(nm)}, "")
+	if e != "" {
+		return 502, ""
+	}
+	return s, o
+}
+
+func kube_logs(req, ns, name) (r) {
+	if len(kube_pods(ns, name)) != 1 {
+		return kube_status(404, "Not Found", "pods \""+name+"\" not found")
+	}
+	tail := query(req, "tailLines")
+	if tail == "" {
+		tail = "100000"
+	}
+	if query(req, "follow") != "true" {
+		st, out := kube_node_log(name, "?tail="+tail)
+		if st != 200 {
+			return kube_status(404, "Not Found", "no log for "+name+" yet")
+		}
+		return response("200 OK", "text/plain", out)
+	}
+	st, sz := kube_node_log(name, "?size=1")
+	if st != 200 {
+		return kube_status(404, "Not Found", "no log for "+name+" yet")
+	}
+	_, first := kube_node_log(name, "?tail="+tail)
+	off := parse_int(trim(sz))
+	return stream_response("200 OK", "text/plain", func(conn) {
+		if write_bytes(conn, bytes(first)) < 0 {
+			return
+		}
+		idle := 0
+		for idle < 7200 {
+			s2, chunk := kube_node_log(name, "?off="+str(off))
+			if s2 != 200 {
+				// the instance is gone, or its node is
+				return
+			}
+			if len(chunk) > 0 {
+				if write_bytes(conn, bytes(chunk)) < 0 {
+					return
+				}
+				off = off + len(chunk)
+				idle = 0
+			} else {
+				idle = idle + 1
+			}
+			sleep(500)
+		}
+	})
+}
+
+// ---- watch (kubectl get -w): poll, and send ADDED / MODIFIED / DELETED ----
+
+// "key\tcompare\temit" lines for what is watched
+func kube_snap(group, res, ns, tb) (r) {
+	r = []string{}
+	if group == "" && res == "pods" {
+		pods := load_pods_in(sdir() + "/pods")
+		byname := make(map[string]int)
+		k := 0
+		for _, p := range pods {
+			byname[p.name] = k
+			k = k + 1
+		}
+		for _, i := range cluster_view() {
+			if has(byname, i.pod) {
+				p := pods[byname[i.pod]]
+				if ns == "" || ns_of(p) == ns {
+					o := kube_pod(i, p)
+					e := o
+					if tb {
+						e = kube_table_text([]string{kube_col("Name", "string"), kube_col("Ready", "string"), kube_col("Status", "string"), kube_col("Restarts", "integer"), kube_col("Age", "string"), kube_col("Node", "string")}, []string{kube_pod_row(i, p)})
+					}
+					r = append(r, ns_of(p)+"/"+i.name+"\t"+o+"\t"+e)
+				}
+			}
+		}
+		return r
+	}
+	if group == "" && res == "nodes" {
+		now := now_ms()
+		for _, n := range load_nodes() {
+			o := replace(kube_node(n, now), "\n", " ")
+			r = append(r, n.name+"\t"+o+"\t"+o)
+		}
+		return r
+	}
+	for _, f := range sort(list_dir(sdir() + "/kobj")) {
+		if has_prefix(f, res+".") && (ns == "" || has_prefix(f, res+"."+ns+".")) {
+			o := replace(read_file(sdir()+"/kobj/"+f), "\n", " ")
+			r = append(r, f+"\t"+o+"\t"+o)
+		}
+	}
+	return r
+}
+
+func kube_table_text(cols, rows) (r) {
+	return "{\"kind\":\"Table\",\"apiVersion\":\"meta.k8s.io/v1\",\"metadata\":{\"resourceVersion\":\"" + str(now_ms()) + "\"},\"columnDefinitions\":[" + join(cols, ",") + "],\"rows\":[" + join(rows, ",") + "]}"
+}
+
+func kube_watch(req, group, res, ns) (r) {
+	tb := kube_wants_table(req)
+	limit := parse_int(query(req, "timeoutSeconds"))
+	if limit <= 0 || limit > 3600 {
+		limit = 1800
+	}
+	// a resourceVersion from a list just made: the client has the state already
+	quiet := query(req, "resourceVersion") != "" && query(req, "resourceVersion") != "0"
+	return stream_response("200 OK", "application/json", func(conn) {
+		prev := make(map[string]string)
+		start := now_ms()
+		first := true
+		for now_ms()-start < limit*1000 {
+			cur := make(map[string]string)
+			emit := make(map[string]string)
+			for _, l := range kube_snap(group, res, ns, tb) {
+				t1 := index(l, "\t")
+				rest := substr(l, t1+1, len(l))
+				t2 := index(rest, "\t")
+				cur[substr(l, 0, t1)] = substr(rest, 0, t2)
+				emit[substr(l, 0, t1)] = substr(rest, t2+1, len(rest))
+			}
+			out := ""
+			for _, k := range sort(keys(cur)) {
+				if !has(prev, k) {
+					if !(first && quiet) {
+						out = out + "{\"type\":\"ADDED\",\"object\":" + emit[k] + "}\n"
+					}
+				} else if prev[k] != cur[k] {
+					out = out + "{\"type\":\"MODIFIED\",\"object\":" + emit[k] + "}\n"
+				}
+			}
+			for _, k := range sort(keys(prev)) {
+				if !has(cur, k) {
+					gone := prev[k]
+					if tb && res == "pods" {
+						gone = kube_table_text([]string{kube_col("Name", "string"), kube_col("Ready", "string"), kube_col("Status", "string"), kube_col("Restarts", "integer"), kube_col("Age", "string"), kube_col("Node", "string")}, []string{kube_row([]string{json_quote(substr(k, index(k, "/")+1, len(k))), "\"0/1\"", "\"Terminating\"", "0", "\"\"", "\"\""}, substr(k, index(k, "/")+1, len(k)), substr(k, 0, index(k, "/")), "")})
+					}
+					out = out + "{\"type\":\"DELETED\",\"object\":" + gone + "}\n"
+				}
+			}
+			if out != "" && write_bytes(conn, bytes(out)) < 0 {
+				return
+			}
+			prev = cur
+			first = false
+			sleep(500)
+		}
+	})
+}
+
+func kube_watching(req) (r) {
+	w := query(req, "watch")
+	return w == "true" || w == "1"
 }
