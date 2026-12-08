@@ -33,7 +33,7 @@ printf '{"name":"cli","cmd":["sh","-c","getent hosts api api.colony | sed s/^/HO
 $C apply -f $T/cli.json >/dev/null
 waitfor 'grep -q BYNAME $T/logs/cli-0.log 2>/dev/null'
 if cell --help-json 2>/dev/null | grep -q -- --hosts-file; then
-[ "$(grep -c '^HOST:127.0.0.1 ' $T/logs/cli-0.log)" -eq 2 ] && ok "api and api.colony resolve in the jail" || ko "names: $(grep HOST $T/logs/cli-0.log)"
+[ "$(grep -c '^HOST:127\.77\.' $T/logs/cli-0.log)" -eq 2 ] && ok "api and api.colony resolve in the jail, to the cluster IP" || ko "names: $(grep HOST $T/logs/cli-0.log)"
 grep -q 'BYNAME:.*path=/byname' $T/logs/cli-0.log && ok "a pod reaches another service by name (http://api:$AP)" || ko "by name: $(grep BYNAME $T/logs/cli-0.log)"
 else echo "skipped service names: this cell has no --hosts-file"; fi
 printf '{"name":"late","cmd":["sh","-c","exec sleep 300 # colony-ntest-%s"],"net":"host","expose":%s}' $$ $LP > $T/late.json; $C apply -f $T/late.json >/dev/null

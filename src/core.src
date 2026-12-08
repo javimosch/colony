@@ -35,6 +35,7 @@ type Pod struct {
 	startup []string
 	startup_timeout_ms int
 	cpu string
+	port int
 }
 
 type Inst struct {
@@ -58,6 +59,9 @@ type Svc struct {
 	port int
 	backends []string
 	mode string
+	cluster_ip string
+	cport int
+	alias string
 }
 
 type Beat struct {
@@ -251,6 +255,9 @@ func check_pod(raw) (r) {
 	}
 	if p.oci != "" && len(p.volumes) > 0 && p.replicas > 1 && p.kind != "stateful" {
 		return "an oci pod with volumes runs one replica (each disk is locked by its VM); kind stateful gives each replica its own"
+	}
+	if p.port < 0 || p.port > 65535 || (p.port > 0 && p.expose == 0) {
+		return "port is the service port on its cluster IP (1..65535) and needs expose"
 	}
 	if p.cpu != "" && cpu_milli(p.cpu) <= 0 {
 		return "cpu is cores: 0.5, 2 or 500m"
@@ -841,8 +848,38 @@ func rollout_json(insts, pods, name) (r) {
 	return "{\"pod\":" + json_quote(name) + ",\"desired\":" + str(desired) + ",\"running\":" + str(running) + ",\"updated\":" + str(updated) + ",\"complete\":" + done + "}"
 }
 
+// a stable loopback address per name: services in 127.77/16, instances in
+// 127.78/16. Every 127.x address is local on Linux, so each node's proxy can
+// listen on it without root, like kube-proxy's cluster IPs.
+func alloc_ip(dir, pre, name) (r) {
+	mkdir(dir + "/net")
+	nf := dir + "/net/" + pre + "-" + name
+	got := trim(read_file(nf))
+	if got != "" {
+		return got
+	}
+	h := crc32(bytes(name)) % 64516
+	for _, k := range upto(64516) {
+		idx := (h + k) % 64516
+		ip := pre + "." + str(idx/254) + "." + str(1+idx%254)
+		if file_size(dir+"/net/ip-"+ip) < 0 {
+			write_file(dir+"/net/ip-"+ip, name)
+			write_file(nf, ip)
+			return ip
+		}
+	}
+	return ""
+}
+
+func svc_cport(p) (r) {
+	if p.port > 0 {
+		return p.port
+	}
+	return p.expose
+}
+
 // services: for every exposed pod, the Running instances as host:port
-func services_of(pods, insts) (r) {
+func services_of(pods, insts, dir) (r) {
 	out := []Svc{}
 	for _, p := range pods {
 		if p.expose > 0 {
@@ -852,13 +889,11 @@ func services_of(pods, insts) (r) {
 					b = append(b, i.addr+":"+str(i.port))
 				}
 			}
-			out = append(out, Svc{name: p.name, port: p.expose, backends: b, mode: p.expose_mode})
-			if p.kind == "stateful" {
-				// each replica's own address (port 0: no listener, a direct entry)
-				for _, i := range insts {
-					if i.pod == p.name && i.state == "Running" && i.port > 0 && i.addr != "" {
-						out = append(out, Svc{name: i.name, port: 0, backends: []string{i.addr + ":" + str(i.port)}, mode: ""})
-					}
+			out = append(out, Svc{name: p.name, port: p.expose, backends: b, mode: p.expose_mode, cluster_ip: alloc_ip(dir, "127.77", p.name), cport: svc_cport(p), alias: ""})
+			// each instance's own address: a pod IP (port 0: no node port)
+			for _, i := range insts {
+				if i.pod == p.name && i.state == "Running" && i.port > 0 && i.addr != "" {
+					out = append(out, Svc{name: i.name, port: 0, backends: []string{i.addr + ":" + str(i.port)}, mode: p.expose_mode, cluster_ip: alloc_ip(dir, "127.78", i.name), cport: svc_cport(p), alias: i.name + "." + p.name})
 				}
 			}
 		}

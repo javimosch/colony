@@ -16,9 +16,9 @@ func pump(src, dst, fin) {
 	fin <- 1
 }
 
-func proxy_conn(c, port, start) {
+func proxy_conn(c, key, start) {
 	backends := []string{}
-	for _, l := range split(read_file(svc_file(port)), "\n") {
+	for _, l := range split(read_file(svc_file(key)), "\n") {
 		if trim(l) != "" {
 			backends = append(backends, trim(l))
 		}
@@ -37,7 +37,7 @@ func proxy_conn(c, port, start) {
 		close(c)
 		return
 	}
-	if read_file(svc_file(port)+".mode") == "http" {
+	if read_file(svc_file(key)+".mode") == "http" {
 		if !http_first(c, b) {
 			close(b)
 			close(c)
@@ -88,14 +88,14 @@ func http_first(c, b) (r) {
 	return write_bytes(b, bytes(head+substr(all, he+4, len(all)))) >= 0
 }
 
-func svc_file(port) (r) {
-	return home() + "/svc/" + str(port)
+func svc_file(key) (r) {
+	return home() + "/svc/" + key
 }
 
-func listen_svc(host, port) {
+func listen_svc(host, port, key) {
 	s := listen_on(host, port)
 	if s < 0 {
-		eprintln("{\"error\":\"service port busy\",\"port\":" + str(port) + "}")
+		eprintln("{\"error\":\"service port busy or not allowed\",\"host\":" + json_quote(host) + ",\"port\":" + str(port) + "}")
 		return
 	}
 	eprintln("{\"service\":" + str(port) + ",\"host\":" + json_quote(host) + "}")
@@ -103,7 +103,7 @@ func listen_svc(host, port) {
 	for {
 		c := accept(s)
 		if c >= 0 {
-			go proxy_conn(c, port, rr)
+			go proxy_conn(c, key, rr)
 			rr = rr + 1
 		}
 	}
@@ -125,30 +125,58 @@ func svc_env_name(n) (r) {
 	return out
 }
 
+// kubernetes-style variable names: my-db -> MY_DB
+func k8s_env_name(n) (r) {
+	return substr(svc_env_name(n), 11, len(svc_env_name(n)))
+}
+
+func svc_backends(key, sv) {
+	write_file(svc_file(key), join(sv.backends, "\n")+"\n")
+	if sv.mode == "http" {
+		write_file(svc_file(key)+".mode", "http")
+	} else {
+		remove(svc_file(key) + ".mode")
+	}
+}
+
+func svc_listen(host, port, key, started) {
+	k := host + ":" + str(port)
+	if !has(started, k) {
+		started[k] = 1
+		go listen_svc(host, port, key)
+	}
+}
+
 func sync_services(svcs, host, started) {
 	envs := ""
+	// /colony in every jail (read-only): live addresses, and hosts lines that
+	// name each service (and each instance) after its cluster IP
+	hl := ""
 	for _, sv := range svcs {
 		if sv.port == 0 {
-			// a stateful replica: its own address, no shared listener
 			if len(sv.backends) > 0 {
 				envs = envs + svc_env_name(sv.name) + "=" + sv.backends[0] + "\n"
+			}
+			if sv.cluster_ip != "" {
+				hl = hl + sv.cluster_ip + " " + sv.name + " " + sv.alias + " " + sv.alias + ".colony\n"
 			}
 			continue
 		}
 		envs = envs + svc_env_name(sv.name) + "=" + host + ":" + str(sv.port) + "\n"
+		at := host
+		if sv.cluster_ip != "" {
+			at = sv.cluster_ip
+			envs = envs + k8s_env_name(sv.name) + "_SERVICE_HOST=" + sv.cluster_ip + "\n" + k8s_env_name(sv.name) + "_SERVICE_PORT=" + str(sv.cport) + "\n"
+		}
+		if sv.name != "localhost" {
+			hl = hl + at + " " + sv.name + " " + sv.name + ".colony\n"
+		}
 	}
 	if read_file(home()+"/svcenv") != envs {
 		write_file(home()+"/svcenv", envs)
 	}
-	// /colony in every jail (read-only): live addresses, and hosts lines that
-	// name each service after its pod (name and name.colony -> the node's host)
-	hl := ""
-	for _, sv := range svcs {
-		if sv.port > 0 && sv.name != "localhost" {
-			hl = hl + host + " " + sv.name + " " + sv.name + ".colony\n"
-		}
-	}
 	mkdir(home() + "/view")
+	mkdir(home() + "/svc")
 	if read_file(home()+"/view/services.env") != envs {
 		write_file(home()+"/view/services.env", envs)
 	}
@@ -156,18 +184,19 @@ func sync_services(svcs, host, started) {
 		write_file(home()+"/view/hosts", hl)
 	}
 	for _, sv := range svcs {
-		if sv.port == 0 {
-			continue
+		if sv.port > 0 {
+			svc_backends(str(sv.port), sv)
+			svc_listen(host, sv.port, str(sv.port), started)
 		}
-		write_file(svc_file(sv.port), join(sv.backends, "\n")+"\n")
-		if sv.mode == "http" {
-			write_file(svc_file(sv.port)+".mode", "http")
-		} else {
-			remove(svc_file(sv.port) + ".mode")
-		}
-		if !has(started, sv.port) {
-			started[sv.port] = 1
-			go listen_svc(host, sv.port)
+		if sv.cluster_ip != "" {
+			// the cluster IP answers on the service port, and on the node port
+			// too, so name:expose keeps working
+			key := "ip-" + sv.cluster_ip
+			svc_backends(key, sv)
+			svc_listen(sv.cluster_ip, sv.cport, key, started)
+			if sv.port > 0 && sv.port != sv.cport {
+				svc_listen(sv.cluster_ip, sv.port, key, started)
+			}
 		}
 	}
 }

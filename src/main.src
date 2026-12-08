@@ -68,7 +68,7 @@ func run_node(name, interval, addr, svchost, memcap, cpucap, labels, apiport) {
 		die(80, "invalid_arguments", "node needs --name ([a-z0-9-]{1,48})", "colony node --name n1")
 	}
 	eprintln("{\"node\":" + json_quote(name) + ",\"server\":" + json_quote(server_url()) + "}")
-	started := make(map[int]int)
+	started := make(map[string]int)
 	for {
 		arena {
 			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, cpu_capacity: cpucap, labels: labels, api_port: apiport, instances: local_status(name)})
@@ -573,12 +573,12 @@ func main() {
 		}
 		eprintln("{\"agent\":\"local\",\"home\":" + json_quote(home()) + "}")
 		svchost := flag(a, "--svc-host", "127.0.0.1")
-		started := make(map[int]int)
+		started := make(map[string]int)
 		for {
 			arena {
 				pods := load_pods_in(home() + "/pods")
 				n := reconcile_list(expand(pods))
-				sync_services(services_of(pods, parse(local_get(), []Inst{})), svchost, started)
+				sync_services(services_of(pods, parse(local_get(), []Inst{}), home()), svchost, started)
 				if n > 0 {
 					eprintln("{\"actions\":" + str(n) + "}")
 				}

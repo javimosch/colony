@@ -570,7 +570,7 @@ func handle(req) (r) {
 				sec = append(sec, Secret{name: k, value: read_file(sdir() + "/secrets/" + k)})
 			}
 		}
-		return ok_json("{\"secrets\":" + json(sec) + ",\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view())) + "}")
+		return ok_json("{\"secrets\":" + json(sec) + ",\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view(), sdir())) + "}")
 	}
 	return jerr("404 Not Found", "no such route")
 }
