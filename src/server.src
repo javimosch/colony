@@ -410,6 +410,10 @@ func handle(req) (r) {
 		if ac.name == "" {
 			return jerr("401 Unauthorized", "missing or wrong bearer token")
 		}
+		kr := kube_handle(req, ac.namespace)
+		if kr.status != "" {
+			return kr
+		}
 		why := scope_check(req, ac)
 		if why != "" {
 			return jerr("403 Forbidden", why)
@@ -420,6 +424,12 @@ func handle(req) (r) {
 		if req.method == "GET" && path_of(req.path) == "/v1/pods" {
 			// a scoped token sees only its namespace, whatever it asks
 			req.path = "/v1/pods?ns=" + ac.namespace
+		}
+	}
+	if !hbok {
+		kc := kube_handle(req, "")
+		if kc.status != "" {
+			return kc
 		}
 	}
 	if req.method == "GET" && req.path == "/v1/ha" {

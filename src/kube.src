@@ -1,0 +1,201 @@
+// ---- A read-only subset of the Kubernetes API, so kubectl can look ----
+// GET /version, /api, /apis, /api/v1, nodes, namespaces, pods (all, by
+// namespace, one). A scoped token (ns != "") sees only its namespace's pods.
+// Returns a Response with status "" when the path is not a Kubernetes one.
+
+func kube_status(code, reason, msg) (r) {
+	return response(str(code)+" "+reason, "application/json", "{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"metadata\":{},\"status\":\"Failure\",\"message\":"+json_quote(msg)+",\"reason\":"+json_quote(replace(reason, " ", ""))+",\"code\":"+str(code)+"}")
+}
+
+func kube_time(f) (r) {
+	_, out, _ := exec("date -u -r " + shq(f) + " +%Y-%m-%dT%H:%M:%SZ 2>/dev/null")
+	t := trim(out)
+	if len(t) != 20 {
+		return "1970-01-01T00:00:00Z"
+	}
+	return t
+}
+
+func kube_list(kind, items) (r) {
+	return ok_json("{\"kind\":\"" + kind + "\",\"apiVersion\":\"v1\",\"metadata\":{\"resourceVersion\":\"" + str(now_ms()) + "\"},\"items\":[" + join(items, ",") + "]}")
+}
+
+func kube_pod(i, p) (r) {
+	ns := ns_of(p)
+	phase := "Pending"
+	cstate := "{\"waiting\":{\"reason\":" + json_quote(i.state) + "}}"
+	if i.state == "Running" {
+		phase = "Running"
+		cstate = "{\"running\":{}}"
+	}
+	if i.state == "Exited" || i.state == "Completed" || i.state == "Failed" {
+		phase = "Failed"
+		if i.exit_code == 0 {
+			phase = "Succeeded"
+		}
+		rs := "Error"
+		if i.exit_code == 0 {
+			rs = "Completed"
+		}
+		if i.reason != "" {
+			rs = replace(substr(i.reason, 0, index(i.reason+":", ":")), " ", "")
+		}
+		cstate = "{\"terminated\":{\"exitCode\":" + str(i.exit_code) + ",\"reason\":" + json_quote(rs) + "}}"
+	}
+	rdy := "False"
+	if i.ready || (i.state == "Running" && len(p.ready) == 0) {
+		rdy = "True"
+	}
+	img := p.image
+	if img == "" && p.runtime != "" {
+		img = "colony/" + p.runtime
+	}
+	if img == "" {
+		img = "colony/process"
+	}
+	cn := "main"
+	o := "{\"kind\":\"Pod\",\"apiVersion\":\"v1\",\"metadata\":{\"name\":" + json_quote(i.name) + ",\"namespace\":" + json_quote(ns) + ",\"uid\":" + json_quote(ns+"."+i.name) + ",\"creationTimestamp\":" + json_quote(kube_time(sdir()+"/pods/"+p.name+".json")) + ",\"labels\":{\"app\":" + json_quote(p.name) + "}}"
+	o = o + ",\"spec\":{\"nodeName\":" + json_quote(i.node) + ",\"containers\":[{\"name\":\"" + cn + "\",\"image\":" + json_quote(img) + ",\"command\":" + json(p.cmd) + "}]}"
+	o = o + ",\"status\":{\"phase\":\"" + phase + "\",\"hostIP\":" + json_quote(i.addr) + ",\"podIP\":" + json_quote(i.addr)
+	if i.reason != "" {
+		o = o + ",\"message\":" + json_quote(i.reason)
+	}
+	o = o + ",\"conditions\":[{\"type\":\"Ready\",\"status\":\"" + rdy + "\"}],\"containerStatuses\":[{\"name\":\"" + cn + "\",\"image\":" + json_quote(img) + ",\"ready\":" + str(rdy == "True") + ",\"restartCount\":" + str(i.restarts) + ",\"state\":" + cstate + "}]}}"
+	return o
+}
+
+// pods as Kubernetes objects; ns "" = all namespaces, name "" = all
+func kube_pods(ns, name) (r) {
+	pods := load_pods_in(sdir() + "/pods")
+	byname := make(map[string]int)
+	k := 0
+	for _, p := range pods {
+		byname[p.name] = k
+		k = k + 1
+	}
+	r = []string{}
+	for _, i := range cluster_view() {
+		if !has(byname, i.pod) {
+			continue
+		}
+		p := pods[byname[i.pod]]
+		if (ns == "" || ns_of(p) == ns) && (name == "" || name == i.name) {
+			r = append(r, kube_pod(i, p))
+		}
+	}
+}
+
+func kube_node(n, now) (r) {
+	st := "False"
+	if node_live(n, now) {
+		st = "True"
+	}
+	lb := "\"kubernetes.io/hostname\":" + json_quote(n.name)
+	for _, l := range n.labels {
+		e := index(l, "=")
+		if e > 0 {
+			lb = lb + "," + json_quote(substr(l, 0, e)) + ":" + json_quote(substr(l, e+1, len(l)))
+		}
+	}
+	tn := []string{}
+	for _, t := range n.taints {
+		e := index(t, "=")
+		c := last_index(t, ":")
+		if e > 0 && c > e {
+			tn = append(tn, "{\"key\":"+json_quote(substr(t, 0, e))+",\"value\":"+json_quote(substr(t, e+1, c))+",\"effect\":"+json_quote(substr(t, c+1, len(t)))+"}")
+		}
+	}
+	return "{\"kind\":\"Node\",\"apiVersion\":\"v1\",\"metadata\":{\"name\":" + json_quote(n.name) + ",\"uid\":" + json_quote("node."+n.name) + ",\"creationTimestamp\":" + json_quote(kube_time(sdir()+"/nodes/"+n.name+".json")) + ",\"labels\":{" + lb + "}},\"spec\":{\"unschedulable\":" + str(file_size(sdir()+"/cordon/"+n.name) >= 0) + ",\"taints\":[" + join(tn, ",") + "]},\"status\":{\"conditions\":[{\"type\":\"Ready\",\"status\":\"" + st + "\"}],\"capacity\":{\"cpu\":\"" + str(n.cpu_capacity) + "m\",\"memory\":\"" + str(n.mem_capacity) + "\"},\"addresses\":[{\"type\":\"InternalIP\",\"address\":" + json_quote(n.addr) + "}],\"nodeInfo\":{\"kubeletVersion\":\"v1.30.0-colony\",\"containerRuntimeVersion\":\"colony://cell\",\"operatingSystem\":\"linux\",\"architecture\":\"amd64\"}}}"
+}
+
+func kube_res(name, kind, short, namespaced) (r) {
+	return "{\"name\":\"" + name + "\",\"singularName\":\"" + to_lower(kind) + "\",\"namespaced\":" + str(namespaced) + ",\"kind\":\"" + kind + "\",\"verbs\":[\"get\",\"list\"],\"shortNames\":[\"" + short + "\"]}"
+}
+
+func kube_handle(req, scoped) (r) {
+	if req.method != "GET" {
+		if index(path_of(req.path), "/api") == 0 {
+			return kube_status(405, "Method Not Allowed", "colony's Kubernetes API is read-only; use colony apply -f")
+		}
+		return response("", "", "")
+	}
+	pth := path_of(req.path)
+	if has_suffix(pth, "/") && len(pth) > 1 {
+		pth = substr(pth, 0, len(pth)-1)
+	}
+	if pth == "/version" {
+		return ok_json("{\"major\":\"1\",\"minor\":\"30\",\"gitVersion\":\"v1.30.0-colony\",\"platform\":\"linux/amd64\"}")
+	}
+	if pth == "/api" {
+		return ok_json("{\"kind\":\"APIVersions\",\"versions\":[\"v1\"],\"serverAddressByClientCIDRs\":[{\"clientCIDR\":\"0.0.0.0/0\",\"serverAddress\":\"\"}]}")
+	}
+	if pth == "/apis" {
+		return ok_json("{\"kind\":\"APIGroupList\",\"apiVersion\":\"v1\",\"groups\":[]}")
+	}
+	if pth == "/api/v1" {
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"v1\",\"resources\":[" + kube_res("pods", "Pod", "po", true) + "," + kube_res("nodes", "Node", "no", false) + "," + kube_res("namespaces", "Namespace", "ns", false) + "]}")
+	}
+	if index(pth, "/api/v1/") != 0 {
+		if index(pth, "/apis/") == 0 {
+			return kube_status(404, "Not Found", "colony serves only the core v1 group (pods, nodes, namespaces)")
+		}
+		return response("", "", "")
+	}
+	parts := split(substr(pth, 8, len(pth)), "/")
+	if parts[0] == "pods" && len(parts) == 1 {
+		return kube_list("PodList", kube_pods(scoped, ""))
+	}
+	if parts[0] == "namespaces" && len(parts) >= 3 && parts[2] == "pods" {
+		if scoped != "" && parts[1] != scoped {
+			return kube_status(403, "Forbidden", "this token sees only namespace "+scoped)
+		}
+		if len(parts) == 3 {
+			return kube_list("PodList", kube_pods(parts[1], ""))
+		}
+		one := kube_pods(parts[1], parts[3])
+		if len(parts) == 4 && len(one) == 1 {
+			return ok_json(one[0])
+		}
+		return kube_status(404, "Not Found", "pods \""+parts[len(parts)-1]+"\" not found")
+	}
+	if scoped != "" {
+		return kube_status(403, "Forbidden", "this token sees only pods in namespace "+scoped)
+	}
+	if parts[0] == "nodes" {
+		now := now_ms()
+		items := []string{}
+		for _, n := range load_nodes() {
+			if len(parts) == 1 || parts[1] == n.name {
+				items = append(items, kube_node(n, now))
+			}
+		}
+		if len(parts) == 1 {
+			return kube_list("NodeList", items)
+		}
+		if len(items) == 1 {
+			return ok_json(items[0])
+		}
+		return kube_status(404, "Not Found", "nodes \""+parts[1]+"\" not found")
+	}
+	if parts[0] == "namespaces" && len(parts) <= 2 {
+		seen := make(map[string]int)
+		seen["default"] = 1
+		for _, p := range load_pods_in(sdir() + "/pods") {
+			seen[ns_of(p)] = 1
+		}
+		items := []string{}
+		for _, ns := range sort(keys(seen)) {
+			if len(parts) == 1 || parts[1] == ns {
+				items = append(items, "{\"kind\":\"Namespace\",\"apiVersion\":\"v1\",\"metadata\":{\"name\":"+json_quote(ns)+",\"uid\":"+json_quote("ns."+ns)+"},\"status\":{\"phase\":\"Active\"}}")
+			}
+		}
+		if len(parts) == 1 {
+			return kube_list("NamespaceList", items)
+		}
+		if len(items) == 1 {
+			return ok_json(items[0])
+		}
+		return kube_status(404, "Not Found", "namespaces \""+parts[1]+"\" not found")
+	}
+	return kube_status(404, "Not Found", "colony serves pods, nodes and namespaces (read-only)")
+}

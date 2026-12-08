@@ -237,6 +237,7 @@ func help_json() (r) {
 		"\"promote\":{\"args\":[\"url\"],\"flags\":[],\"auth\":true}," +
 		"\"ha\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"agent|node --ingress-tls-port\":{\"args\":[],\"flags\":[\"--ingress-tls-port <n>\",\"--ingress-cert <pem>\",\"--ingress-key <pem>\"],\"auth\":false}," +
+		"\"kubeconfig\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"quota delete\":{\"args\":[\"namespace\"],\"flags\":[],\"auth\":true}," +
 		"\"volume delete\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
 		"\"volume snapshot\":{\"args\":[\"name\"],\"flags\":[\"--name <snap>\"],\"auth\":true}," +
@@ -398,6 +399,14 @@ func main() {
 		} else {
 			println("{\"ok\":true,\"namespace\":" + json_quote(a[3]) + ",\"deleted\":" + json(ns_delete(home(), a[3])) + "}")
 		}
+	} else if c == "kubeconfig" {
+		// kubectl reads colony's read-only Kubernetes API with this
+		if !remote || env("COLONY_TOKEN") == "" {
+			die(80, "needs_server", "kubeconfig needs COLONY_SERVER and COLONY_TOKEN", "COLONY_SERVER=http://ctl:7470 COLONY_TOKEN=... colony kubeconfig > ~/.kube/colony && KUBECONFIG=~/.kube/colony kubectl get pods")
+		}
+		su := server_list()[0]
+		println("apiVersion: v1\nkind: Config\nclusters:\n- name: colony\n  cluster:\n    server: " + su + "\ncontexts:\n- name: colony\n  context:\n    cluster: colony\n    user: colony\ncurrent-context: colony\nusers:\n- name: colony\n  user:\n    token: " + env("COLONY_TOKEN"))
+		exit(0)
 	} else if c == "access" {
 		if !remote {
 			die(80, "needs_server", "scoped tokens are issued by the server", "COLONY_SERVER=http://ctl:7470 colony access create dev-a --namespace team-a --role edit")

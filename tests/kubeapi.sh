@@ -1,0 +1,40 @@
+#!/bin/sh
+# The read-only Kubernetes API subset (what kubectl get needs): /version,
+# discovery, nodes, pods (all, per namespace, one), namespaces; Status
+# objects for errors; writes refused; a scoped token sees only its
+# namespace; colony kubeconfig prints a usable config. If a kubectl binary is
+# on PATH, it is also run against the server.
+set -u
+C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
+mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER
+PIDS=""
+trap 'kill $PIDS 2>/dev/null' EXIT
+fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
+waitfor() { i=0; while [ $i -lt 75 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
+PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=kube-$$ COLONY_SERVER=http://127.0.0.1:$PORT
+COLONY_HOME=$T/s $C serve --port $PORT 2>/dev/null & PIDS="$PIDS $!"
+waitfor "curl -s -m 1 $COLONY_SERVER/_health >/dev/null"
+COLONY_HOME=$T/n1 $C node --name n1 --interval 100 2>/dev/null & PIDS="$PIDS $!"
+waitfor '$C nodes | grep -q Ready'
+printf '{"name":"web","replicas":2,"cmd":["sleep","30"]}' > $T/w.json; $C apply -f $T/w.json >/dev/null
+printf '{"name":"job","namespace":"team-a","cmd":["sh","-c","exit 3"],"restart":"never"}' > $T/j.json; $C apply -f $T/j.json >/dev/null
+k() { curl -s -m 3 -H "Authorization: Bearer ${2:-$COLONY_TOKEN}" "$COLONY_SERVER$1"; }
+j() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
+waitfor '[ "$(k /api/v1/pods | j "sum(p[\"status\"][\"phase\"]==\"Running\" for p in d[\"items\"])")" = 2 ]' || ko "pods up"
+[ "$(k /version | j 'd["gitVersion"]')" = v1.30.0-colony ] && [ "$(k /api | j 'd["versions"]')" = "['v1']" ] && ok "/version and /api discovery" || ko "discovery"
+[ "$(k /api/v1 | j '",".join(sorted(r["name"] for r in d["resources"]))')" = "namespaces,nodes,pods" ] && ok "/api/v1 lists pods, nodes, namespaces" || ko "resources"
+[ "$(k /api/v1/nodes | j 'd["kind"]+" "+d["items"][0]["metadata"]["name"]+" "+d["items"][0]["status"]["conditions"][0]["status"]')" = "NodeList n1 True" ] && ok "nodes: n1 Ready" || ko "nodes: $(k /api/v1/nodes)"
+[ "$(k /api/v1/pods | j 'len(d["items"])')" = 3 ] && ok "all pods across namespaces" || ko "pods: $(k /api/v1/pods)"
+waitfor '[ "$(k /api/v1/namespaces/team-a/pods | j "d[\"items\"][0][\"status\"][\"phase\"]")" = Failed ]' && [ "$(k /api/v1/namespaces/team-a/pods | j 'd["items"][0]["status"]["containerStatuses"][0]["state"]["terminated"]["exitCode"]')" = 3 ] && ok "per namespace; a failed job shows phase Failed, exit code 3" || ko "team-a: $(k /api/v1/namespaces/team-a/pods)"
+[ "$(k /api/v1/namespaces/default/pods/web-1 | j 'd["kind"]+" "+d["metadata"]["name"]+" "+d["spec"]["nodeName"]')" = "Pod web-1 n1" ] && ok "one pod by name" || ko "one"
+[ "$(k /api/v1/namespaces/default/pods/nope | j 'd["kind"]+" "+str(d["code"])')" = "Status 404" ] && ok "missing pod: a 404 Status object" || ko "404"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $COLONY_TOKEN" $COLONY_SERVER/api/v1/namespaces/default/pods/web-0)" = 405 ] && $C get | grep -q '"name":"web-0"' && ok "writes refused (405), nothing deleted" || ko "write"
+[ "$(curl -s -o /dev/null -w '%{http_code}' $COLONY_SERVER/api/v1/pods)" = 401 ] && ok "no token: 401" || ko "401"
+V=$($C access create ta --namespace team-a --role view | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+[ "$(k /api/v1/pods $V | j '",".join(p["metadata"]["namespace"] for p in d["items"])')" = team-a ] && [ "$(k /api/v1/namespaces/default/pods $V | j 'd["code"]')" = 403 ] && [ "$(k /api/v1/nodes $V | j 'd["code"]')" = 403 ] && ok "a scoped token sees only team-a pods; other namespaces and nodes are 403" || ko "scoped"
+$C kubeconfig > $T/kc; grep -q "server: $COLONY_SERVER" $T/kc && grep -q "token: $COLONY_TOKEN" $T/kc && ok "colony kubeconfig" || ko "kubeconfig: $(cat $T/kc)"
+if command -v kubectl >/dev/null; then
+  KUBECONFIG=$T/kc kubectl get pods -A 2>&1 | grep -q "web-0.*Running" && KUBECONFIG=$T/kc kubectl get nodes 2>&1 | grep -q "n1.*Ready" && ok "kubectl get pods -A / get nodes" || ko "kubectl: $(KUBECONFIG=$T/kc kubectl get pods -A 2>&1 | head -3)"
+fi
+$C delete web >/dev/null; $C delete job >/dev/null
+[ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

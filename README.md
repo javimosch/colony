@@ -152,6 +152,21 @@ colony node --ingress-port 8080 --ingress-tls-port 8443 --ingress-cert c.pem --i
 - One certificate per node: no SNI selection by host, and no ACME or Let's
   Encrypt. Kubernetes Ingress `tls` sections are still noted, not converted.
 
+
+## kubectl (read-only)
+
+```sh
+colony kubeconfig > ~/.kube/colony
+KUBECONFIG=~/.kube/colony kubectl get pods -A
+```
+
+- The server answers the core `v1` Kubernetes API for pods, nodes and
+  namespaces: `get`, `list` and `get NAME`.
+- A scoped token (`colony access`) sees only its namespace's pods.
+- Writes return 405: change things with `colony apply -f`. There is no
+  `watch`, and no `apps` or `batch` groups, so `kubectl get deployments`
+  is not available.
+
 ## From Kubernetes YAML
 
 ```sh

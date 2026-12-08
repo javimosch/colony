@@ -83,7 +83,8 @@
     "ha | promote URL": "ha: role and epoch of each server in COLONY_SERVER (comma list). promote: make a standby primary with a higher epoch; nodes fence the old one",
     "apply -f FILE.yaml | delete -f FILE.yaml | apply -f -": "Kubernetes YAML directly (kubectl-style): converted, every workload checked first, then ConfigMaps/Secrets, then pods; notes returned. - reads stdin (helm template | colony apply -f -)",
     "volume snapshot NAME [--name S] | volume snapshots [NAME] | volume restore NAME --from S | volume snapshot-delete NAME --name S": "point-in-time snapshots on the holding node (users paused while packed, sha256-checked); restore refused while the volume is used; in a cluster queued to the node (events SnapshotDone/SnapshotFailed)",
-    "volume snapshot-copy NAME --name S --to NODE | volume restore NAME --from S --node NODE": "copy a snapshot to another node (sha256-checked); restore onto another node, rebinding the volume (allowed with pods when the holder is lost; they are held until the restore is done); a returning old holder drops its copy"
+    "volume snapshot-copy NAME --name S --to NODE | volume restore NAME --from S --node NODE": "copy a snapshot to another node (sha256-checked); restore onto another node, rebinding the volume (allowed with pods when the holder is lost; they are held until the restore is done); a returning old holder drops its copy",
+    "kubeconfig": "print a kubeconfig (COLONY_SERVER + COLONY_TOKEN) for colony's read-only Kubernetes API: kubectl get pods/nodes/namespaces; writes are 405, no watch, no apps/batch groups"
   },
   "examples": [
     {
