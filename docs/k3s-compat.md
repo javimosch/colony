@@ -54,6 +54,6 @@ a goal: colony is not Kubernetes.
 | Gap | Status |
 |---|---|
 | 4. config and secrets as files | done: `files` + `colony config` (Env and Secrets ~50% → ~75%) |
-| 3. networking | planned |
+| 3. networking | done: names (needs cell --hosts-file), live /colony, expose_mode http |
 | 2. `colony convert` | planned |
 | 1. OCI images | planned |

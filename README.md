@@ -98,6 +98,19 @@ and Secret volumes:
 - **Not supported:** spore pods. `tests/files.sh` covers local and cluster
   mode.
 
+## Service names and client addresses
+
+- **Names:** with a cell that has `--hosts-file`, a pod reaches a service by
+  its pod name: `http://api:PORT` or `http://api.colony:PORT`.
+- **Live addresses:** every jail sees `/colony/services.env` and
+  `/colony/hosts`, read-only. They update as services come and go, with no
+  restart. (`COLONY_SVC_*` variables are still set at start.)
+- **Client IP:** `"expose_mode":"http"` makes the service proxy set
+  `X-Forwarded-For` / `X-Real-IP` to the real client address and drop forged
+  ones. It also sends one request per connection (`Connection: close`). The
+  default `tcp` mode passes bytes untouched. `tests/net.sh` covers all of
+  this.
+
 ## Volumes
 
 ```json

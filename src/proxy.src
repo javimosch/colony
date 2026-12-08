@@ -37,6 +37,13 @@ func proxy_conn(c, port, start) {
 		close(c)
 		return
 	}
+	if read_file(svc_file(port)+".mode") == "http" {
+		if !http_first(c, b) {
+			close(b)
+			close(c)
+			return
+		}
+	}
 	fin := make(chan int)
 	go pump(c, b, fin)
 	go pump(b, c, fin)
@@ -44,6 +51,41 @@ func proxy_conn(c, port, start) {
 	got = got + <-fin
 	close(b)
 	close(c)
+}
+
+// HTTP mode: read the request head, drop client-supplied forwarding headers,
+// add the real client address, and ask for Connection: close so every request
+// on this connection is one that passed through here. The rest is piped as is.
+func http_first(c, b) (r) {
+	buf := bytes("")
+	for {
+		d, why := sock_read(c)
+		if why != "" || len(d) == 0 {
+			return false
+		}
+		buf = bytes(bytes_str(buf) + bytes_str(d))
+		if index(bytes_str(buf), "\r\n\r\n") >= 0 {
+			break
+		}
+		if len(buf) > 65536 {
+			write_bytes(c, bytes("HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
+			return false
+		}
+	}
+	all := bytes_str(buf)
+	he := index(all, "\r\n\r\n")
+	lines := split(substr(all, 0, he), "\r\n")
+	ip := peer_addr(c)
+	head := lines[0] + "\r\n"
+	for _, l := range lines[1:] {
+		k := to_lower(trim(substr(l, 0, index(l, ":"))))
+		if index(l, ":") > 0 && (k == "x-forwarded-for" || k == "x-real-ip" || k == "forwarded" || k == "x-forwarded-proto" || k == "connection") {
+			continue
+		}
+		head = head + l + "\r\n"
+	}
+	head = head + "X-Forwarded-For: " + ip + "\r\nX-Real-IP: " + ip + "\r\nX-Forwarded-Proto: http\r\nConnection: close\r\n\r\n"
+	return write_bytes(b, bytes(head+substr(all, he+4, len(all)))) >= 0
 }
 
 func svc_file(port) (r) {
@@ -91,8 +133,28 @@ func sync_services(svcs, host, started) {
 	if read_file(home()+"/svcenv") != envs {
 		write_file(home()+"/svcenv", envs)
 	}
+	// /colony in every jail (read-only): live addresses, and hosts lines that
+	// name each service after its pod (name and name.colony -> the node's host)
+	hl := ""
+	for _, sv := range svcs {
+		if sv.name != "localhost" {
+			hl = hl + host + " " + sv.name + " " + sv.name + ".colony\n"
+		}
+	}
+	mkdir(home() + "/view")
+	if read_file(home()+"/view/services.env") != envs {
+		write_file(home()+"/view/services.env", envs)
+	}
+	if read_file(home()+"/view/hosts") != hl {
+		write_file(home()+"/view/hosts", hl)
+	}
 	for _, sv := range svcs {
 		write_file(svc_file(sv.port), join(sv.backends, "\n")+"\n")
+		if sv.mode == "http" {
+			write_file(svc_file(sv.port)+".mode", "http")
+		} else {
+			remove(svc_file(sv.port) + ".mode")
+		}
 		if !has(started, sv.port) {
 			started[sv.port] = 1
 			go listen_svc(host, sv.port)

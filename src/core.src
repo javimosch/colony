@@ -29,6 +29,7 @@ type Pod struct {
 	guest_port int
 	volumes []string
 	files []string
+	expose_mode string
 }
 
 type Inst struct {
@@ -51,6 +52,7 @@ type Svc struct {
 	name string
 	port int
 	backends []string
+	mode string
 }
 
 type Beat struct {
@@ -287,6 +289,27 @@ func check_pod(raw) (r) {
 			}
 		}
 	}
+	if p.expose_mode != "" && p.expose_mode != "tcp" && p.expose_mode != "http" {
+		return "expose_mode is tcp (default) or http"
+	}
+	if p.expose_mode == "http" && p.expose == 0 {
+		return "expose_mode http needs expose"
+	}
+	for _, b := range p.binds {
+		if split(b, ":")[1] == "/colony" {
+			return "/colony is reserved (live service addresses)"
+		}
+	}
+	for _, v := range p.volumes {
+		if split(v, ":")[1] == "/colony" {
+			return "/colony is reserved (live service addresses)"
+		}
+	}
+	for _, f := range p.files {
+		if index(f, "/colony/") == 0 {
+			return "/colony is reserved (live service addresses)"
+		}
+	}
 	if len(p.files) > 0 && p.runtime == "spore" {
 		return "runtime spore does not support files yet"
 	}
@@ -411,6 +434,15 @@ func start(p, inst) (r) {
 		c = c + " --bind " + shq(vd+":"+vp[1]+":"+mode)
 	}
 	c = c + render_files(p, inst)
+	mkdir(home() + "/view")
+	c = c + " --bind " + shq(home()+"/view:/colony:ro")
+	// service names (name, name.colony) in the jail's /etc/hosts, when this
+	// cell has --hosts-file (cell newer than 1.0.0); /colony works either way
+	if cell_has_hosts_file() {
+		hf := runf(inst, "hosts")
+		write_file(hf, read_file(home()+"/view/hosts"))
+		c = c + " --hosts-file " + shq(hf)
+	}
 	port := read_int(runf(inst, "port"))
 	if port > 0 {
 		c = c + " --env-set PORT=" + str(port)
@@ -465,6 +497,18 @@ func stop(inst) {
 	remove(runf(inst, "ready"))
 	remove(runf(inst, "rlast"))
 	remove(runf(inst, "port2"))
+	remove(runf(inst, "hosts"))
+	clear_tree(runf(inst, "files"))
+}
+
+// remove a directory tree we created, one entry at a time (unlink/rmdir, no
+// shell, no rm -rf): used only for an instance's rendered files
+func clear_tree(d) {
+	for _, e := range list_dir(d) {
+		clear_tree(d + "/" + e)
+		remove(d + "/" + e)
+	}
+	remove(d)
 }
 
 // lowest node port from 31000 not held by an instance on this node
@@ -696,7 +740,7 @@ func services_of(pods, insts) (r) {
 					b = append(b, i.addr+":"+str(i.port))
 				}
 			}
-			out = append(out, Svc{name: p.name, port: p.expose, backends: b})
+			out = append(out, Svc{name: p.name, port: p.expose, backends: b, mode: p.expose_mode})
 		}
 	}
 	return out
@@ -859,6 +903,7 @@ func render_files(p, inst) (r) {
 		return r
 	}
 	base := runf(inst, "files")
+	clear_tree(base)
 	system("umask 077 && mkdir -p " + shq(base))
 	tops := make(map[string]int)
 	for _, f := range p.files {
@@ -1218,4 +1263,9 @@ func vol_names(p) (r) {
 	for _, v := range p.volumes {
 		r = append(r, split(v, ":")[0])
 	}
+}
+
+func cell_has_hosts_file() (r) {
+	_, out, _ := exec("cell --help-json 2>/dev/null")
+	return contains(out, "--hosts-file")
 }

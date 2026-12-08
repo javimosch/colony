@@ -38,5 +38,10 @@ spec ',"VIGIE_TRUST_PROXY=1"'; $C apply -f $T/v.json >/dev/null
 waitfor '$C rollout vigie | grep -q "\"complete\":true" && $C get | grep -q "\"ready\":true"'
 for ip in 203.0.113.2 203.0.113.3 203.0.113.4; do curl -s -m 2 -A "$UA" -H "X-Forwarded-For: $ip" -XPOST $U/api/event -d '{"site":"s.test","path":"/x"}' -o /dev/null; done
 n=$(st /x visitors); [ "$n" = 3 ] && ok "with X-Forwarded-For + VIGIE_TRUST_PROXY=1: 3 visitors" || ko "xff visitors $n"
+# no front proxy at all: colony's http mode sets X-Forwarded-For itself (and drops forged ones)
+spec ',"VIGIE_TRUST_PROXY=1"'; sed -i 's/"expose":/"expose_mode":"http","expose":/' $T/v.json; $C apply -f $T/v.json >/dev/null
+waitfor '[ "$(cat $T/svc/$SP.mode 2>/dev/null)" = http ] && $C get | grep -q "\"ready\":true"'
+for ip in 127.0.0.5 127.0.0.6 127.0.0.7; do curl -s -m 2 --interface $ip -A "$UA" -H "X-Forwarded-For: 6.6.6.6" -XPOST $U/api/event -d '{"site":"s.test","path":"/h"}' -o /dev/null; done
+n=$(st /h visitors); [ "$n" = 3 ] && ok "expose_mode http, no front proxy: 3 visitors from 3 addresses (forged header ignored)" || ko "http mode visitors $n"
 [ "$(st /burst pageviews)" = "$acked" ] && ok "data kept across the roll (volume)" || ko "data lost"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; tail -3 $T/agent.err; tail -5 $T/logs/vigie-0.log; exit 1; }

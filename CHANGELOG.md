@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Networking (k3s gap 3): service names via cell `--hosts-file`, a live
+  read-only `/colony` directory (services.env, hosts), and `expose_mode: http`
+  (real client address in X-Forwarded-For, forged headers dropped).
 - Config and secrets as files (k3s gap 4): `colony config set|delete|list`,
   pod field `files: ["/dir/name=config:X" | "=secret:X"]`, read-only mounts,
   rollout when a value changes, values shipped to the nodes that need them.
