@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- A node whose `--api-port` cannot be bound exits (100) instead of
+  advertising an API nobody answers; on the default port it warns and runs
+  without the API.
+- tests: every suite takes a free block of ports (`tests/freeport`), so
+  parallel suites no longer collide.
+
 ## v1.9.0 (2026-12-08)
 
 - Limits are enforced where cgroups are not delegated: the agent pauses a

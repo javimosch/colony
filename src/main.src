@@ -107,9 +107,19 @@ func flags_all(a, name) (r) {
 	return out
 }
 
-func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, apiport, ingressport) {
+func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, apiport, ingressport, apiexplicit) {
 	if apiport > 0 {
-		go node_api(addr, apiport)
+		nsrv := listen_on(addr, apiport)
+		if nsrv < 0 && apiexplicit {
+			die(100, "bind_failed", "cannot listen on "+addr+":"+str(apiport)+" for the node API (volume moves, remote logs)", "colony node --api-port OTHER")
+		}
+		if nsrv < 0 {
+			// the default port is taken: run without the API rather than advertise a dead one
+			eprintln("{\"warn\":\"node API port " + str(apiport) + " is taken: running without it (no volume moves or remote logs from this node); set --api-port\"}")
+			apiport = 0
+		} else {
+			go node_api(nsrv)
+		}
 	}
 	go cpu_throttle()
 	if server_url() == "" {
@@ -819,7 +829,7 @@ func main() {
 				die(85, "invalid_value", "--label must be key=value", "colony node --name n1 --label zone=eu")
 			}
 		}
-		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc, cc, labels, taints, parse_int(flag(a, "--api-port", "7471")), parse_int(flag(a, "--ingress-port", "0")))
+		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc, cc, labels, taints, parse_int(flag(a, "--api-port", "7471")), parse_int(flag(a, "--ingress-port", "0")), has_arg(a, "--api-port"))
 	} else if c == "agent" {
 		interval := parse_int(flag(a, "--interval", "200"))
 		if has_arg(a, "--once") {

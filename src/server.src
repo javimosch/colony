@@ -984,12 +984,9 @@ func node_handle(req) (r) {
 	return jerr("404 Not Found", "no such route")
 }
 
-func node_api(host, port) {
-	srv := listen_on(host, port)
-	if srv < 0 {
-		eprintln("{\"node_api\":\"cannot listen on " + host + ":" + str(port) + "\"}")
-		return
-	}
+// serves the node API on an already-bound socket (run_node binds it first,
+// so a taken port stops the node instead of advertising a dead API)
+func node_api(srv) {
 	for {
 		conn := accept(srv)
 		go machweb_handle(conn, node_handle)
