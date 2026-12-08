@@ -268,6 +268,7 @@ func oci_pull(ref) (cfgjs, err) {
 	cfg := OciCfg{ref: ref, digest: mdig, entrypoint: jstrs(cj, ".config.Entrypoint"), cmd: jstrs(cj, ".config.Cmd"), env: jstrs(cj, ".config.Env"), workdir: jstr(cj, ".config.WorkingDir")}
 	cfgjs = json(cfg)
 	write_file(d+"/config", cfgjs)
+	write_file(d+"/init.sha", sha256(oci_init()))
 }
 
 // realm="..." from a WWW-Authenticate value
@@ -352,13 +353,26 @@ func oci_init() (r) {
 		"  ip link set eth0 up && ip addr add 10.77.0.2/24 dev eth0 && ip route add 192.0.2.0/24 via 10.77.0.1\n" +
 		"  for i in 1 2 3 4; do\n    ( hex=$(printf '%04X' \"$rev\")\n      while :; do\n        grep -q \":$hex 00000000:0000 0A\" /proc/net/tcp || { sleep 0.2; continue; }\n        nc 192.0.2.1 9000 -e nc 127.0.0.1 \"$rev\" 2>/dev/null || sleep 0.2\n      done ) &\n  done\nfi\n" +
 		"if [ -z \"${c:-}\" ]; then echo 'colony: could not read the pod command'; echo 'COLONY-EXIT 127'; reboot -f; fi\n" +
-		"echo COLONY-START\n/.colony/bin/sh -c \"$c\"\necho \"COLONY-EXIT $?\"\nreboot -f\n"
+		"for w in $(cat /proc/cmdline); do case \"$w\" in colony.vol=*) vol=${w#colony.vol=} ;; esac; done\n" +
+		"if [ -n \"${vol:-}\" ]; then\n" +
+		"  t=${vol%:ro}; o=rw; [ \"$t\" != \"$vol\" ] && o=ro\n" +
+		"  i=0; while [ ! -b /dev/vda ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done\n" +
+		"  mkdir -p \"$t\" && mount -t ext4 -o $o /dev/vda \"$t\" || { echo \"colony: cannot mount the volume at $t\"; echo 'COLONY-EXIT 126'; reboot -f; }\n" +
+		"fi\n" +
+		"[ -f /.colony/secrets.env ] && . /.colony/secrets.env\n" +
+		"echo COLONY-START\n" +
+		"/.colony/bin/sh -c \"$c\" &\napp=$!\n" +
+		"# colony stop: spore writes colony-stop on the console\n" +
+		"( while read -r l; do [ \"$l\" = colony-stop ] && kill -TERM $app 2>/dev/null; done ) </dev/console &\n" +
+		"wait $app; rc=$?\n" +
+		"sync; [ -n \"${vol:-}\" ] && umount \"${vol%:ro}\" 2>/dev/null\n" +
+		"echo \"COLONY-EXIT $rc\"\nreboot -f\n"
 }
 
 // "" when the image is ready; otherwise the reason, and a pull is started
 func oci_ready(p) (r) {
 	d := oci_dir(p.oci)
-	if file_size(d+"/initrd.gz") > 0 && file_size(d+"/config") > 0 {
+	if file_size(d+"/initrd.gz") > 0 && file_size(d+"/config") > 0 && read_file(d+"/init.sha") == sha256(oci_init()) {
 		return ""
 	}
 	if alive(read_int(d + "/pulling")) {
@@ -401,4 +415,59 @@ func oci_command(p) (r) {
 		q = q + " " + shq(a)
 	}
 	return sc + "exec" + q
+}
+
+// the image initrd, plus (when the pod has secrets or files) a per-instance
+// archive appended to it: Linux unpacks concatenated cpio archives in order.
+// Secret values never go on the kernel command line, which any host user
+// can read with ps.
+func oci_guest_initrd(p, inst) (r) {
+	base := oci_dir(p.oci) + "/initrd.gz"
+	if len(p.secrets) == 0 && len(p.files) == 0 {
+		return base
+	}
+	x := runf(inst, "guest")
+	clear_tree(x)
+	system("umask 077 && mkdir -p " + shq(x+"/.colony"))
+	se := ""
+	for _, e := range p.secrets {
+		se = se + "export " + env_key(e) + "=" + shq(read_file(secret_path(env_val(e)))) + "\n"
+	}
+	write_file(x+"/.colony/secrets.env", se)
+	for _, f := range p.files {
+		dst := env_key(f)
+		system("umask 077 && mkdir -p " + shq(x+substr(dst, 0, last_slash(dst))))
+		write_file(x+dst, read_file(secret_path(file_store_name(f))))
+	}
+	out := runf(inst, "initrd")
+	code, _, _ := exec("umask 077 && (cd " + shq(x) + " && find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -1) > " + shq(out+".extra") + " && cat " + shq(base) + " " + shq(out+".extra") + " > " + shq(out))
+	remove(out + ".extra")
+	clear_tree(x)
+	if code != 0 {
+		return ""
+	}
+	return out
+}
+
+// volumes/NAME.img: an ext4 disk made once (sparse) for an oci pod's volume
+func oci_volume_disk(p) (r) {
+	if len(p.volumes) != 1 {
+		return ""
+	}
+	name := split(p.volumes[0], ":")[0]
+	mkdir(home() + "/volumes")
+	img := home() + "/volumes/" + name + ".img"
+	if file_size(img) > 0 {
+		return img
+	}
+	mib := p.volume_mib
+	if mib <= 0 {
+		mib = 1024
+	}
+	code, _, _ := exec("umask 077 && truncate -s " + str(mib) + "M " + shq(img+".new") + " && mkfs.ext4 -q -F -I 256 -E root_owner=0:0 " + shq(img+".new") + " 2>/dev/null && mv " + shq(img+".new") + " " + shq(img))
+	if code != 0 {
+		remove(img + ".new")
+		return ""
+	}
+	return img
 }

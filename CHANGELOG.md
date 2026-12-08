@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Storage for `oci` pods: one volume as an ext4 disk (`volume_mib`), secrets
+  as env and `files`, delivered in an appended initrd archive (never on the
+  kernel command line); a clean stop (SIGTERM to the app, sync, unmount).
+  Cached images are rebuilt when the guest init changes.
+
 ## v1.4.0 (2026-12-08) — k3s gaps: OCI images, convert, networking, config files
 
 - OCI images (k3s gap 1): `oci` on spore pods, `colony pull`; layers

@@ -157,11 +157,33 @@ While this runs, `colony get` shows "pulling image". The image's entrypoint,
 cmd, env and working directory apply. A pod `cmd` replaces the entrypoint and
 cmd together.
 
+**Storage:** an `oci` pod can have the following:
+- **One volume:** an ext4 disk image, `volumes/NAME.img` on the node, made
+  once (sparse) with `volume_mib` (default 1024). It is kept across restarts,
+  pinned to its node like any volume, and limited to one replica because the
+  VM locks the disk.
+- **Secrets** (as env) and **`files`**: they go in a small archive appended to
+  the guest's initrd, never on the kernel command line, which any host user
+  can read with `ps`.
+
+When colony stops an `oci` pod, the guest's app gets SIGTERM, then the guest
+syncs and unmounts the disk, all within colony's 5 s stop window. A real
+`redis:7-alpine` with a volume kept its data across a delete and a new start.
+
+```json
+{"name":"redis","runtime":"spore","kernel":"/boot/vmlinuz","oci":"redis:7-alpine",
+ "volumes":["redis-data:/data"],"volume_mib":2048,
+ "cmd":["redis-server","--appendonly","yes","--dir","/data"],
+ "expose":6379,"guest_port":6379,"net":"host"}
+```
+
 **Limits:**
 - No private registries yet.
-- An `oci` pod cannot have volumes, secrets or files yet.
-- The node needs a static busybox (`COLONY_BUSYBOX`) and a cell that has
-  `--tmp-mib`.
+- One volume per `oci` pod, and no `binds`.
+- A disk volume (`NAME.img`) and a directory volume used by cell pods are
+  different things: use separate names.
+- The node needs `mkfs.ext4`, a static busybox (`COLONY_BUSYBOX`) and a cell
+  that has `--tmp-mib`.
 
 `colony pull IMAGE` fetches ahead of time. `tests/oci.sh` runs against a local
 registry. The real `nginx:1.27-alpine` from Docker Hub was checked by hand.

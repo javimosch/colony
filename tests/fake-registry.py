@@ -19,7 +19,7 @@ def layer(entries):
     return gzip.compress(raw.getvalue())
 
 l1 = layer([("bin", "dir", ""), ("bin/sh", "sym", "/.colony/bin/busybox"), ("bin/cat", "sym", "/.colony/bin/busybox"),
-            ("bin/ls", "sym", "/.colony/bin/busybox"), ("bin/echo", "sym", "/.colony/bin/busybox"), ("bin/pwd", "sym", "/.colony/bin/busybox"),
+            ("bin/ls", "sym", "/.colony/bin/busybox"), ("bin/echo", "sym", "/.colony/bin/busybox"), ("bin/pwd", "sym", "/.colony/bin/busybox"), ("bin/sleep", "sym", "/.colony/bin/busybox"), ("bin/sync", "sym", "/.colony/bin/busybox"), ("bin/mkdir", "sym", "/.colony/bin/busybox"),
             ("etc", "dir", ""), ("etc/greeting", "file", "base\n"), ("data", "dir", ""), ("data/old.txt", "file", "old\n"),
             ("gone.txt", "file", "gone\n")])
 l2 = layer([("etc/greeting", "file", "top\n"), (".wh.gone.txt", "file", ""), ("data/.wh..wh..opq", "file", ""), ("data/new.txt", "file", "new\n")])

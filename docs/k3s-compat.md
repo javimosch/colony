@@ -16,7 +16,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 - **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
 - **Sidecars:** each sidecar becomes its own pod.
 
-## Feature coverage: about 35% at v1.3.0, about 50% now
+## Feature coverage: about 35% at v1.3.0, about 50% at v1.4.0, about 55% now
 
 | Kubernetes feature | colony now (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
@@ -24,20 +24,22 @@ still no Kubernetes API. Converted pods usually need small changes:
 | Job | `kind: job`, `backoff_limit` | ~70% |
 | Liveness / readiness probes | command probes; `convert` turns HTTP/TCP probes into commands; no startup probe | ~70% (60%) |
 | Env and Secrets | env, secrets, configs, both as files (`files`), roll on change; envFrom via `convert` | ~75% (50%) |
-| Container images | OCI images from public registries as spore VMs (`oci`); no private registry auth; an `oci` pod cannot have volumes, secrets or files yet; one process per pod | ~50% (25%) |
+| Container images | OCI images from public registries as spore VMs (`oci`) with one volume, secrets and files; no private registry auth; one process per pod | ~60% (25%) |
 | Scheduling | labels (`node_selector`), memory fit, spreading, `max_per_node`, cordon/drain; no affinity, taints or priorities | ~45% |
 | CronJob | `every_s`; `convert` maps interval-shaped cron schedules, fixed times become intervals | ~45% (40%) |
 | CPU / memory limits | memory only | ~40% |
 | Ops | events, remote logs, Prometheus `/metrics`, TLS + node join tokens, export/import; one control-plane server, no HA, no RBAC, no namespaces | ~40% |
 | Networking (Services, DNS, Ingress) | TCP port on every node (like NodePort); service names in /etc/hosts, live `/colony/services.env`, `expose_mode: http` with the real client IP; no cluster IPs, no pod network, no network policies, no Ingress | ~40% (20%) |
 | StatefulSet | volumes pinned to a node; no stable per-replica names, ordered starts, or a volume per replica | ~30% |
-| Volumes | host binds, node-pinned named volumes, config/secret files; no PersistentVolumes or storage drivers, no replication | ~30% (25%) |
+| Volumes | host binds, node-pinned named volumes (directories, or ext4 disks for `oci` pods), config/secret files; no PersistentVolumes or storage drivers, no replication, one disk per VM | ~35% (25%) |
 | kubectl, YAML/Helm, CRDs, operators | `colony convert` (YAML in, one way); no kubectl, no CRDs or operators | ~15% (0%) |
 | DaemonSet | approximated with replicas + `max_per_node` | ~10% |
 
-The estimate before the work was 55–60%. It came out at about 50%. The main
-shortfall is that an `oci` pod cannot have volumes, secrets or files yet, so
-a stateful off-the-shelf image such as Postgres still does not run unchanged.
+The estimate before the work was 55–60%. v1.4.0 came out at about 50%,
+because an `oci` pod could not have volumes, secrets or files. After v1.4.0
+they can: one volume (an ext4 disk), secrets and files. A real
+`redis:7-alpine` kept its data across a restart. That puts the estimate at
+about 55%.
 
 ## What the examples show
 
@@ -70,8 +72,8 @@ a goal: colony is not Kubernetes.
 
 ## Next gaps
 
-- **Storage for `oci` pods:** volumes, secrets and files in spore guests (a
-  virtio disk or a 9p/virtiofs share). This is what Postgres or Redis with
-  data needs.
+- **Storage for `oci` pods:** done after v1.4.0. One ext4 disk volume,
+  secrets and files, and a clean stop. Still open: more than one volume (spore
+  has one disk slot) and sharing a volume with cell pods.
 - **Private registries:** credentials for the token step.
 - **CPU limits** and a startup probe.

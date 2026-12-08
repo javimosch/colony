@@ -31,6 +31,7 @@ type Pod struct {
 	files []string
 	expose_mode string
 	oci string
+	volume_mib int
 }
 
 type Inst struct {
@@ -235,8 +236,17 @@ func check_pod(raw) (r) {
 			return "a bind and a volume both use " + bd[1]
 		}
 	}
-	if len(p.volumes) > 0 && p.runtime == "spore" {
-		return "runtime spore does not support volumes yet"
+	if len(p.volumes) > 0 && p.runtime == "spore" && p.oci == "" {
+		return "runtime spore supports volumes only with oci"
+	}
+	if p.oci != "" && len(p.volumes) > 1 {
+		return "an oci pod has at most one volume (its VM has one disk)"
+	}
+	if p.oci != "" && len(p.volumes) == 1 && p.replicas > 1 {
+		return "an oci pod with a volume runs one replica (the disk is locked by its VM)"
+	}
+	if p.volume_mib < 0 || p.volume_mib > 1048576 || (p.volume_mib > 0 && len(p.volumes) == 0) {
+		return "volume_mib is the disk size of an oci pod's volume, 1..1048576 (default 1024)"
 	}
 	if p.image != "" {
 		web := index(p.image, "https://") == 0 || index(p.image, "http://") == 0
@@ -311,8 +321,8 @@ func check_pod(raw) (r) {
 			return "/colony is reserved (live service addresses)"
 		}
 	}
-	if len(p.files) > 0 && p.runtime == "spore" {
-		return "runtime spore does not support files yet"
+	if len(p.files) > 0 && p.runtime == "spore" && p.oci == "" {
+		return "runtime spore supports files only with oci"
 	}
 	if p.kind != "" && p.kind != "service" && p.kind != "job" {
 		return "kind must be service|job"
@@ -346,8 +356,8 @@ func check_pod(raw) (r) {
 		if p.kernel == "" || (p.initrd == "" && p.oci == "") {
 			return "runtime spore needs kernel and initrd (host paths), or kernel and oci"
 		}
-		if len(p.secrets) > 0 || len(p.binds) > 0 || p.image != "" {
-			return "runtime spore (spike) supports cmd, env, mem, kind, every_s, expose and ready: no secrets, binds or image yet"
+		if (len(p.secrets) > 0 && p.oci == "") || len(p.binds) > 0 || p.image != "" {
+			return "runtime spore supports cmd, env, mem, kind, every_s, expose and ready, plus secrets, files and one volume with oci: no binds or image tarball"
 		}
 		if p.expose > 0 && p.guest_port <= 0 {
 			return "runtime spore with expose needs guest_port: the port the server listens on inside the guest"
@@ -1217,9 +1227,17 @@ func start_spore(p, inst) (r) {
 	remove(runf(inst, "report"))
 	sc := ""
 	initrd := p.initrd
+	disk := ""
 	if p.oci != "" {
 		sc = oci_command(p)
-		initrd = oci_dir(p.oci) + "/initrd.gz"
+		initrd = oci_guest_initrd(p, inst)
+		if initrd == "" {
+			return -1
+		}
+		disk = oci_volume_disk(p)
+		if len(p.volumes) == 1 && disk == "" {
+			return -1
+		}
 	} else {
 		for _, e := range p.env {
 			sc = sc + "export " + env_key(e) + "=" + shq(env_val(e)) + "; "
@@ -1257,6 +1275,21 @@ func start_spore(p, inst) (r) {
 		write_file(runf(inst, "port2"), str(back))
 		cl = cl + " virtio_mmio.device=4K@0xd0001000:6 colony.rev=" + str(p.guest_port)
 		net = " --net on --isolate off --tcp-allow 192.0.2.1:9000=127.0.0.1:" + str(back)
+	}
+	if disk != "" {
+		vp := split(p.volumes[0], ":")
+		ro := len(vp) > 2 && vp[2] == "ro"
+		cl = cl + " virtio_mmio.device=4K@0xd0000000:5 colony.vol=" + vp[1]
+		if ro {
+			cl = cl + ":ro"
+			net = net + " --disk-ro " + shq(disk)
+		} else {
+			net = net + " --disk " + shq(disk)
+		}
+	}
+	if p.oci != "" {
+		// stop: the guest init stops the app, syncs and unmounts (inside colony's 5 s)
+		net = net + " --stop-send colony-stop --stop-grace-ms 4000"
 	}
 	c := shq(bin) + " " + shq(p.kernel) + " --initrd " + shq(initrd) + " --cmdline " + shq(cl) + " --ram-mib " + str(ram) + " --timeout-ms " + tmo + net + " --expect-file " + shq(runf(inst, "expect")) + " --report " + shq(runf(inst, "report"))
 	if back > 0 {
