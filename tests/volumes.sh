@@ -26,6 +26,9 @@ sleep 1; $C get | grep -q "\"node\":\"$O\"" && ko "moved to $O and started empty
 COLONY_HOME=$T/$N $C node --name $N --interval 200 2>/dev/null & PIDS="$PIDS $!"
 waitfor '$C get | grep -q "\"node\":\"$N\",\"state\":\"Running\""' && ok "back on $N when it returns" || ko "return: $($C get)"
 waitfor '[ "$(wc -l < $T/$N/volumes/dbdata/log)" -eq 2 ]' && ok "same data after the move back (2 lines)" || ko "log lines: $(wc -l < $T/$N/volumes/dbdata/log)"
+printf '{"name":"reader","cmd":["sh","-c","exec sleep 300 # colony-voltest-%s"],"volumes":["dbdata:/src:ro"],"replicas":2}' $$ > $T/r.json; $C apply -f $T/r.json >/dev/null
+waitfor '[ "$($C get | grep -o "\"pod\":\"reader\",\"node\":\"$N\",\"state\":\"Running\"" | wc -l)" -eq 2 ]' && ok "a second pod sharing the volume runs on the same node ($N), both replicas" || ko "reader placement: $($C get | grep -o '"pod":"reader","node":"[a-z]*"')"
+$C delete reader >/dev/null
 $C events dbdata | grep -q VolumeBound && ok "VolumeBound event" || ko "events"
 $C volume release dbdata | grep -q '"released":"dbdata"' && ! $C volumes | grep -q dbdata && ok "release drops the binding" || ko "release: $($C volumes)"
 printf '{"name":"x","cmd":["true"],"volumes":["v:/var/lib/v"]}' > $T/x.json; $C apply -f $T/x.json >/dev/null 2>&1; [ $? = 85 ] && ok "nested volume target refused (85)" || ko "nested target accepted"

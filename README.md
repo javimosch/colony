@@ -192,6 +192,27 @@ does not update them later. In the test, portier started before machin-idp had
 no `COLONY_SVC_IDP` until it was restarted. Apply the service a pod depends on
 first, or restart the dependent pod once the other is up.
 
+## Example: machin-vault, a scheduled backup of another pod's volume
+
+[machin-vault](https://github.com/javimosch/machin-vault) as a scheduled job
+([examples/vault-backup.json](examples/vault-backup.json)): `kind: job` with
+`every_s`, grange's volume mounted read-only at `/src`, and encrypted backups
+in its own volume. Two pods can share a volume, so in a cluster the backup job
+is placed on the node that holds `gdata` (checked in `tests/volumes.sh`). The
+encryption password is a colony secret. The job writes it into a config in the
+jail's private `/tmp` (tmpfs), so it never reaches a volume or a log.
+`tests/ex-vault.sh` checks:
+- runs on schedule
+- deduplication while the source is unchanged
+- a new artifact after new writes
+- no plain text in the store
+- a restore into a fresh directory that contains every document
+
+A tar of a database that is still writing is only as safe as a crash of that
+database. grange's write-ahead log is crash-safe, which makes this acceptable
+for grange. For other databases, use their dump tool (machin-vault's
+`postgres`, `mysql` and `mongo` kinds) instead of copying files.
+
 ## Feedback, update, install (M18)
 
 ```sh

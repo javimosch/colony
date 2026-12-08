@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Example: machin-vault as a scheduled job backing up grange's volume
+  (`examples/vault-backup.json`, `tests/ex-vault.sh`): shared read-only
+  volume, encrypted store, dedup, restore verified. `tests/volumes.sh` now
+  checks that a second pod sharing a volume lands on the same node.
+
 - Example: portier + machin-idp, two services that call each other
   (`examples/sso-*.json`, `tests/ex-sso.sh`): full OIDC login with curl,
   token exchange pod-to-pod through `COLONY_SVC_IDP`, and the start-order rule.
