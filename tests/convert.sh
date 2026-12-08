@@ -154,4 +154,5 @@ spec:
 YEOF
 o=$($C convert -f $T/ns.yaml)
 echo "$o" | grep -q '"name":"cart","namespace":"shop"' && echo "$o" | grep -q "run: colony quota set shop --pods 10 --mem 4G --cpu 2" && ok "namespace kept; ResourceQuota becomes a quota command" || ko "ns convert: $o"
+$C convert -f $T/ed.yaml | grep -q '"namespace"' && ko "a workload without metadata.namespace got one" || ok "no namespace without metadata.namespace"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

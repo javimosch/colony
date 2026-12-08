@@ -139,9 +139,18 @@ and Secret volumes:
 ## From Kubernetes YAML
 
 ```sh
+colony apply -f app.yaml                           # like kubectl apply -f
+helm template my ./chart | colony apply -f -       # stdin
+colony delete -f app.yaml                          # its pods, configs and secrets
 colony convert -f app.yaml                         # JSON: pods, configs, secrets, notes
 colony convert -f app.yaml --dir out --with-secrets && sh out/apply.sh
 ```
+
+`apply -f` and `delete -f` take Kubernetes YAML directly (a `.yaml` or
+`.yml` file, or `-` for stdin). They convert it as below, check every
+workload before writing anything, then write ConfigMaps and Secrets before
+the pods that use them. `apply` returns the conversion notes, so what was
+dropped is visible. This works locally and against a server.
 
 `convert` reads Deployments, StatefulSets, DaemonSets, ReplicaSets, Pods,
 Jobs, CronJobs, Services, ConfigMaps and Secrets. Every field it drops or

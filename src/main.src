@@ -284,9 +284,18 @@ func main() {
 	}
 	ensure_dirs()
 	remote := server_url() != ""
+	if (c == "apply" || c == "delete") && len(a) >= 4 && a[2] == "-f" && is_yaml_file(a[3]) {
+		// Kubernetes YAML straight in (kubectl apply/delete -f): convert, then act
+		yf := a[3]
+		if yf == "-" {
+			yf = "/dev/stdin"
+		}
+		println(apply_yaml(read_file(yf), c == "delete", remote, flag(a, "--kernel", "")))
+		exit(0)
+	}
 	if c == "apply" {
 		if len(a) < 4 || a[2] != "-f" {
-			die(80, "invalid_arguments", "apply needs -f FILE", "colony apply -f pod.json")
+			die(80, "invalid_arguments", "apply needs -f FILE (colony JSON, or Kubernetes YAML; - for stdin)", "colony apply -f pod.json")
 		}
 		raw := read_file(a[3])
 		if raw == "" {
@@ -833,5 +842,147 @@ func main() {
 		}
 	} else {
 		die(80, "unknown_command", "unknown command \""+c+"\"", "colony help-json")
+	}
+}
+
+// a .yaml/.yml file, or stdin (-) whose content is not a JSON object
+func is_yaml_file(f) (r) {
+	if f == "-" {
+		return true
+	}
+	return has_suffix(f, ".yaml") || has_suffix(f, ".yml")
+}
+
+// the raw JSON items of an array at path in o
+func json_items(o, path) (r) {
+	r = []string{}
+	i := 0
+	for i < 100000 {
+		v, e := json_get(o, path+"["+str(i)+"]")
+		if e != "" || v == "" {
+			return r
+		}
+		r = append(r, v)
+		i = i + 1
+	}
+}
+
+func json_field(o, path) (r) {
+	v, e := json_get(o, path)
+	if e != "" {
+		return ""
+	}
+	return json_unquote(v)
+}
+
+// kubectl apply -f / delete -f for colony: every pod is checked before
+// anything is written; configs and secrets go in before the pods that use them
+func apply_yaml(text, del, remote, kernel) (r) {
+	if trim(text) == "" {
+		die(92, "not_found", "the YAML input is empty", "colony apply -f app.yaml")
+	}
+	if index(trim(text), "{") == 0 {
+		die(85, "invalid_spec", "this is JSON: name it .json, or pipe it with a file name", "colony apply -f pod.json")
+	}
+	cout := convert_yaml(text, true, kernel)
+	if has_prefix(cout, "!") {
+		die(85, "invalid_yaml", substr(cout, 1, len(cout)), "colony convert -f FILE shows what colony reads")
+	}
+	pods := json_items(cout, ".pods")
+	cfgs := json_items(cout, ".configs")
+	secs := json_items(cout, ".secrets")
+	notes := "[]"
+	nv, ne := json_get(cout, ".notes")
+	if ne == "" {
+		notes = nv
+	}
+	names := []string{}
+	for _, pr := range pods {
+		why := check_pod(pr)
+		if why != "" && !del {
+			die(85, "invalid_spec", json_field(pr, ".name")+": "+why, "colony convert -f FILE")
+		}
+		names = append(names, json_field(pr, ".name"))
+	}
+	if !remote && !del {
+		for _, pr := range pods {
+			qw := quota_check(home(), parse(pr, Pod{}))
+			if qw != "" {
+				die(103, "quota_exceeded", qw, "colony namespaces")
+			}
+		}
+	}
+	ncfg := 0
+	nsec := 0
+	if del {
+		for _, n := range names {
+			if remote {
+				_, _, _ = http_try("DELETE", "/v1/pods/"+n, "")
+			} else {
+				remove(home() + "/pods/" + n + ".json")
+			}
+		}
+		for _, cr := range cfgs {
+			kv_delete("cfg.", "/v1/configs/", json_field(cr, ".name"), remote)
+			ncfg = ncfg + 1
+		}
+		for _, sr := range secs {
+			kv_delete("", "/v1/secrets/", json_field(sr, ".name"), remote)
+			nsec = nsec + 1
+		}
+		return "{\"ok\":true,\"deleted\":" + json(names) + ",\"configs\":" + str(ncfg) + ",\"secrets\":" + str(nsec) + "}"
+	}
+	for _, cr := range cfgs {
+		kv_put("cfg.", "/v1/configs/", json_field(cr, ".name"), json_field(cr, ".value"), remote)
+		ncfg = ncfg + 1
+	}
+	for _, sr := range secs {
+		if json_field(sr, ".value") != "" {
+			kv_put("", "/v1/secrets/", json_field(sr, ".name"), json_field(sr, ".value"), remote)
+			nsec = nsec + 1
+		}
+	}
+	for _, pr := range pods {
+		if remote {
+			api("PUT", "/v1/pods", pr)
+		} else {
+			write_file(home()+"/pods/"+json_field(pr, ".name")+".json", pr)
+		}
+	}
+	return "{\"ok\":true,\"applied\":" + json(names) + ",\"configs\":" + str(ncfg) + ",\"secrets\":" + str(nsec) + ",\"notes\":" + notes + "}"
+}
+
+// one request to the first primary, without dying on an error answer
+func http_try(method, path, body) (st, out, err) {
+	st = 0
+	out = ""
+	err = "no server"
+	for _, su := range server_list() {
+		st, out, err = http_request(method, su+path, auth_headers(), body)
+		if err == "" && st != 503 {
+			return st, out, ""
+		}
+	}
+}
+
+func kv_put(pre, route, name, value, remote) {
+	if !valid_name(name) {
+		die(85, "invalid_spec", "bad config/secret name "+name, "colony convert -f FILE")
+	}
+	if remote {
+		api("PUT", route+name, value)
+	} else {
+		secret_put(pre+name, value)
+	}
+}
+
+func kv_delete(pre, route, name, remote) {
+	if !valid_name(name) {
+		return
+	}
+	if remote {
+		_, _, _ = http_try("DELETE", route+name, "")
+	} else {
+		remove(secret_path(pre + name))
 	}
 }

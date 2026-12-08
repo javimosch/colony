@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `colony apply -f app.yaml` / `delete -f app.yaml` (and `-f -` for
+  `helm template` output) take Kubernetes YAML directly: ConfigMaps, Secrets
+  and workloads in one step, nothing written if a workload is invalid.
+- Fix: convert no longer gives a namespace to workloads that have none.
 - High availability: `colony serve --follow URL [--promote-after-ms N]`
   standbys copy the primary's state; `COLONY_SERVER` takes a list; automatic
   or manual promotion (`colony promote`), epoch fencing of a returning old

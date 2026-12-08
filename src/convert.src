@@ -163,8 +163,9 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	}
 	c0 := ps + ".containers.0"
 	f := "\"name\":" + json_quote(name)
-	kns := k_name(yv(m, base, "metadata.namespace"))
+	kns := yv(m, base, "metadata.namespace")
 	if kns != "" && kns != "default" {
+		kns = k_name(kns)
 		f = f + ",\"namespace\":" + json_quote(kns)
 	}
 	for ci, cn := range cts {
@@ -709,9 +710,9 @@ func convert_yaml(text, with_secrets, kernel) (r) {
 		} else if kind == "Namespace" {
 			cv_note(acc, kind+"/"+on, "nothing to create: a namespace exists while a pod uses it")
 		} else if kind == "ResourceQuota" {
-			qn := k_name(yv(m, b, "metadata.namespace"))
-			if qn == "" {
-				qn = "default"
+			qn := "default"
+			if yv(m, b, "metadata.namespace") != "" {
+				qn = k_name(yv(m, b, "metadata.namespace"))
 			}
 			qc := "colony quota set " + qn
 			for _, kv := range [][]string{[]string{"pods", "--pods"}, []string{"requests.memory", "--mem"}, []string{"limits.memory", "--mem"}, []string{"requests.cpu", "--cpu"}, []string{"limits.cpu", "--cpu"}} {

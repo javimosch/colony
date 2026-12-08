@@ -78,7 +78,8 @@
     "quota set NS [--pods N] [--mem SIZE] [--cpu CPU] | quota delete NS": "per-namespace caps summed over its pods, checked at apply (exit 103 quota_exceeded); pods need mem/cpu under a mem/cpu quota; pod names stay cluster-unique",
     "access create NAME --namespace NS --role view|edit | access revoke NAME | access list | access whoami": "namespace-scoped tokens (server only, stored as sha256). view: get/rollout/logs of NS. edit: also apply/delete NS pods and NS-... secrets/configs; pods may not use binds, tolerations, priority or spore kernels, and must reference only NS-... secrets, configs and volumes. Other routes: 403",
     "serve --follow URL [--promote-after-ms N]": "a standby: copies URL's state every 500 ms, answers 503, promotes itself after N ms without contact (0: only by colony promote)",
-    "ha | promote URL": "ha: role and epoch of each server in COLONY_SERVER (comma list). promote: make a standby primary with a higher epoch; nodes fence the old one"
+    "ha | promote URL": "ha: role and epoch of each server in COLONY_SERVER (comma list). promote: make a standby primary with a higher epoch; nodes fence the old one",
+    "apply -f FILE.yaml | delete -f FILE.yaml | apply -f -": "Kubernetes YAML directly (kubectl-style): converted, every workload checked first, then ConfigMaps/Secrets, then pods; notes returned. - reads stdin (helm template | colony apply -f -)"
   },
   "examples": [
     {
