@@ -79,20 +79,30 @@ func kx_out(src, conn, ch, fin) {
 	fin <- 1
 }
 
-// frames from the server: stdin until channel 255 or the end
-func kx_in(conn, dst) {
+// frames from the server: stdin until channel 255. The connection ending
+// before the command did (done[0] still 0: kubectl went away) kills the
+// command's process group.
+func kx_in(conn, dst, stdin, pg, done, fin) {
+	closed := false
 	for {
 		ch, d, ok := kx_read(conn)
-		if !ok || ch == 255 {
+		if !ok {
 			break
 		}
-		if ch == 0 && len(d) > 0 {
+		if ch == 255 && !closed {
+			sock_shutdown(dst, "write")
+			closed = true
+		}
+		if ch == 0 && len(d) > 0 && stdin && !closed {
 			if write_bytes(dst, d) < 0 {
-				break
+				closed = true
 			}
 		}
 	}
-	sock_shutdown(dst, "write")
+	if done[0] == 0 && pg > 1 {
+		system("kill -KILL -" + str(pg) + " 2>/dev/null")
+	}
+	fin <- 1
 }
 
 func node_exec(conn, pid, argv, stdin) {
@@ -109,8 +119,9 @@ func node_exec(conn, pid, argv, stdin) {
 		words = append(words, shq(a))
 	}
 	t := "/dev/tcp/127.0.0.1/" + str(port)
-	sh := close_fds_sh() + "; exec 3<>" + t + " && printf '%s1' " + tok + " >&3 && exec 4<>" + t + " && printf '%s2' " + tok + " >&4 && exec 5<>" + t + " && printf '%s3' " + tok + " >&5 && { cell exec " + str(pid) + " -- " + join(words, " ") + " <&3 >&3 2>&4 3>&- 4>&- 5>&-; echo $? >&5; }"
-	system("bash -c " + shq(sh) + " </dev/null >/dev/null 2>&1 &")
+	sh := close_fds_sh() + "; exec 3<>" + t + " && printf '%s1' " + tok + " >&3 && exec 4<>" + t + " && printf '%s2' " + tok + " >&4 && exec 5<>" + t + " && printf '%s3%010d' " + tok + " $$ >&5 && { cell exec " + str(pid) + " -- " + join(words, " ") + " <&3 >&3 2>&4 3>&- 4>&- 5>&-; echo $? >&5; }"
+	system("setsid bash -c " + shq(sh) + " </dev/null >/dev/null 2>&1 &")
+	pg := 0
 	fds := []int{-1, -1, -1}
 	got := 0
 	tries := 0
@@ -124,6 +135,9 @@ func node_exec(conn, pid, argv, stdin) {
 		if len(hello) == 33 && substr(hello, 0, 32) == tok {
 			k := parse_int(substr(hello, 32, 33)) - 1
 			if k >= 0 && k < 3 && fds[k] < 0 {
+				if k == 2 {
+					pg = parse_int(bytes_str(read_bytes_exact(c, 10)))
+				}
 				fds[k] = c
 				got = got + 1
 				continue
@@ -142,11 +156,12 @@ func node_exec(conn, pid, argv, stdin) {
 		close(conn)
 		return
 	}
-	if stdin {
-		go kx_in(conn, fds[0])
-	} else {
+	if !stdin {
 		sock_shutdown(fds[0], "write")
 	}
+	done := []int{0}
+	inf := make(chan int)
+	go kx_in(conn, fds[0], stdin, pg, done, inf)
 	fin := make(chan int)
 	go kx_out(fds[0], conn, 1, fin)
 	go kx_out(fds[1], conn, 2, fin)
@@ -164,7 +179,10 @@ func node_exec(conn, pid, argv, stdin) {
 	if rc == "" {
 		rc = "137"
 	}
+	done[0] = 1
 	write_bytes(conn, kx_frame(3, bytes(rc)))
+	sock_shutdown(conn, "both")
+	n = <-inf
 	for _, f := range fds {
 		close(f)
 	}
@@ -264,14 +282,16 @@ func kube_exec(req, ns, name) (r) {
 		write(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+ws_accept(key)+"\r\nSec-WebSocket-Protocol: "+proto+"\r\n\r\n")
 		if !ok {
 			ws_send_bytes(conn, bytes_concat(kx_byte(3), bytes(kx_status("125", cmd))))
-			ws_send_close(conn)
+			write_bytes(conn, ws_frame(8, from_hex("03e8")))
 			if nd >= 0 {
 				close(nd)
 			}
 			close(conn)
 			return
 		}
-		go kx_from_kubectl(ws_conn_server(conn), nd)
+		sdone := []int{0}
+		rf := make(chan int)
+		go kx_from_kubectl(ws_conn_server(conn), nd, sdone, rf)
 		rc := "137"
 		for {
 			ch, d, got := kx_read(nd)
@@ -286,8 +306,12 @@ func kube_exec(req, ns, name) (r) {
 				break
 			}
 		}
+		sdone[0] = 1
 		ws_send_bytes(conn, bytes_concat(kx_byte(3), bytes(kx_status(rc, cmd))))
-		ws_send_close(conn)
+		write_bytes(conn, ws_frame(8, from_hex("03e8")))
+		sock_shutdown(conn, "both")
+		gone := <-rf
+		gone = gone
 		close(nd)
 		close(conn)
 	})
@@ -298,7 +322,9 @@ func ws_conn_server(fd) (c) {
 }
 
 // kubectl -> node: stdin data, and the end of stdin
-func kx_from_kubectl(c, nd) {
+// kubectl going away before the command ended shuts the node connection,
+// which kills the command there (see kx_in).
+func kx_from_kubectl(c, nd, sdone, rf) {
 	for {
 		op, d, ok := ws_next_message(c)
 		if ok != 1 {
@@ -317,5 +343,9 @@ func kx_from_kubectl(c, nd) {
 			write_bytes(nd, kx_frame(255, bytes("")))
 		}
 	}
-	write_bytes(nd, kx_frame(255, bytes("")))
+	if sdone[0] == 0 {
+		write_bytes(nd, kx_frame(255, bytes("")))
+		sock_shutdown(nd, "both")
+	}
+	rf <- 1
 }

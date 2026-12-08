@@ -61,7 +61,10 @@ func pf_stored(d) (b) {
 
 // SYN_REPLY with no headers; the first block of the connection opens the zlib stream
 func pf_reply(sid, first) (f) {
-	z := pf_stored(from_hex("00000000"))
+	// a stored block with the header count, then a sync flush (an empty stored
+	// block): Go's inflater hands out a stored block only at the next block
+	// boundary, so without it kubectl reads past the frame
+	z := bytes_concat(pf_stored(from_hex("00000000")), from_hex("000000ffff"))
 	if first {
 		z = bytes_concat(from_hex("78bbe3c6a7c2"), z)
 	}

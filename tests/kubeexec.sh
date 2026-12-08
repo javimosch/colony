@@ -32,6 +32,9 @@ printf %s "$o" | j 'd["out"]' | grep -q "NoNewPrivs:.1" && ok "the command runs 
 # a pid that disappears with its jail: nothing left running after exec
 timeout 10 $X $U $COLONY_TOKEN - sh -c 'sleep 0.2' >/dev/null
 [ "$(pgrep -f 'cell exec' | wc -l)" = 0 ] && ok "no cell exec left running afterwards" || ko "leftover: $(pgrep -af 'cell exec')"
+# kubectl going away mid-command (Ctrl-C): the command is killed in the pod
+timeout 1.5 $X $U $COLONY_TOKEN - sleep 41.5 >/dev/null 2>&1
+waitfor '[ -z "$(pgrep -f "^sleep 41.5$")" ]' && ok "a client that disconnects: its command is killed" || ko "still running: $(pgrep -af "^sleep 41.5$")"
 o=$(timeout 15 $X $U $COLONY_TOKEN - sh -c 'head -c 300000 /dev/zero | tr "\0" a')
 [ "$(printf %s "$o" | j 'len(d["out"])')" = 300000 ] && ok "300 kB of output arrives intact" || ko "big: $(printf %s "$o" | head -c 200)"
 o=$(timeout 10 $X $COLONY_SERVER/api/v1/namespaces/default/pods/nope-0/exec $COLONY_TOKEN - true)
