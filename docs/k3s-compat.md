@@ -16,7 +16,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 - **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
 - **Sidecars:** each sidecar becomes its own pod.
 
-## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% at v1.8.0
+## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% at v1.8.0, about 67% now
 
 | Kubernetes feature | colony at v1.5.0 (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
@@ -29,7 +29,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 | CronJob | `every_s`; `convert` maps interval-shaped cron schedules, fixed times become intervals | ~45% (40%) |
 | CPU / memory limits | memory and cpu requests scheduled against node capacity; memory capped; cpu capped (`cpu.max`) only where the cgroup cpu controller is delegated, not in spore VMs | ~55% (40%) |
 | Ops | events, remote logs, Prometheus `/metrics`, TLS + node join tokens, export/import; one control-plane server, no HA, no RBAC, no namespaces | ~40% |
-| Networking (Services, DNS, Ingress) | TCP port on every node (like NodePort); service names in /etc/hosts, live `/colony/services.env`, `expose_mode: http` with the real client IP; no cluster IPs, no pod network, no network policies, no Ingress | ~40% (20%) |
+| Networking (Services, DNS, Ingress) | TCP port on every node (like NodePort); cluster IPs (127.77/16) and pod IPs (127.78/16) served by each node's proxy, names resolve to them, a service port shared across services, `*_SERVICE_HOST/PORT`; HTTP Ingress by host and path (`convert` maps Ingress); live `/colony/services.env`. Loopback-only (host-network pods), no TLS at the ingress, no network policies | ~65% (20%) |
 | StatefulSet | `kind: stateful`: stable names (name-0 ...), ordered start (each waits for the previous to be Running and ready), a volume per replica (data-name-0, pinned to its node), each replica's address in `/colony/services.env`; no per-replica DNS name, no partitioned rollouts, no PersistentVolumes | ~70% (30%) |
 | Volumes | host binds, node-pinned named volumes (directories, or ext4 disks for `oci` pods, up to four per VM), config/secret files; no PersistentVolumes or storage drivers, no replication | ~40% (25%) |
 | kubectl, YAML/Helm, CRDs, operators | `colony convert` (YAML in, one way); no kubectl, no CRDs or operators | ~15% (0%) |
@@ -44,7 +44,9 @@ pod raised the images and volumes rows. The overall estimate is about 57%:
 two rows are a small part of the whole. In v1.7.0, startup probes and cpu
 requests (scheduled, and capped where the host allows) raised the probes and
 limits rows: about 59%. In v1.8.0, `kind: stateful` and `kind: daemon`
-took the StatefulSet and DaemonSet rows to about 70% each: about 65%.
+took the StatefulSet and DaemonSet rows to about 70% each: about 65%. After
+v1.8.0, cluster IPs, pod IPs and an HTTP Ingress took networking to about
+65%: about 67%.
 
 ## What the examples show
 
@@ -78,7 +80,10 @@ a goal: colony is not Kubernetes.
 ## Remaining gaps at v1.5.0
 
 Roughly by impact:
-- **Networking:** no cluster IPs, pod network, network policies or Ingress.
+- **Networking:** cluster and pod IPs are node-local loopback, not a routed
+  pod network (spore guests and `net: none` pods cannot use them); no TLS at
+  the ingress; no network policies. (Cluster IPs, pod IPs and Ingress are
+  done after v1.8.0.)
 - **Image pods:** one process per pod (no sidecars); private registry logins
   were tested against a local registry only.
 - **Kubernetes API:** none, so no kubectl, CRDs or operators. This is a

@@ -57,11 +57,20 @@ func proxy_conn(c, key, start) {
 // add the real client address, and ask for Connection: close so every request
 // on this connection is one that passed through here. The rest is piped as is.
 func http_first(c, b) (r) {
+	all := read_head(c)
+	if all == "" {
+		return false
+	}
+	return forward_head(c, b, all)
+}
+
+// the request head and whatever body bytes came with it, or "" (answered 431 when too big)
+func read_head(c) (r) {
 	buf := bytes("")
 	for {
 		d, why := sock_read(c)
 		if why != "" || len(d) == 0 {
-			return false
+			return ""
 		}
 		buf = bytes(bytes_str(buf) + bytes_str(d))
 		if index(bytes_str(buf), "\r\n\r\n") >= 0 {
@@ -69,23 +78,160 @@ func http_first(c, b) (r) {
 		}
 		if len(buf) > 65536 {
 			write_bytes(c, bytes("HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
-			return false
+			return ""
 		}
 	}
-	all := bytes_str(buf)
+	return bytes_str(buf)
+}
+
+func forward_head(c, b, all) (r) {
 	he := index(all, "\r\n\r\n")
 	lines := split(substr(all, 0, he), "\r\n")
 	ip := peer_addr(c)
 	head := lines[0] + "\r\n"
 	for _, l := range lines[1:] {
 		k := to_lower(trim(substr(l, 0, index(l, ":"))))
-		if index(l, ":") > 0 && (k == "x-forwarded-for" || k == "x-real-ip" || k == "forwarded" || k == "x-forwarded-proto" || k == "connection") {
+		if index(l, ":") > 0 && (k == "x-forwarded-for" || k == "x-real-ip" || k == "forwarded" || k == "x-forwarded-proto" || k == "x-forwarded-host" || k == "connection") {
 			continue
 		}
 		head = head + l + "\r\n"
 	}
 	head = head + "X-Forwarded-For: " + ip + "\r\nX-Real-IP: " + ip + "\r\nX-Forwarded-Proto: http\r\nConnection: close\r\n\r\n"
 	return write_bytes(b, bytes(head+substr(all, he+4, len(all)))) >= 0
+}
+
+// Ingress: one HTTP listener per node (--ingress-port). Routes come from
+// $COLONY_HOME/svc/ingress, "host<TAB>path<TAB>key" lines; the most specific
+// host (exact, then *.suffix, then any) and then the longest path prefix win.
+func ingress_route(routes, host, path) (r) {
+	best := ""
+	bh := -1
+	bp := -1
+	for _, l := range split(routes, "\n") {
+		f := split(l, "\t")
+		if len(f) != 3 {
+			continue
+		}
+		hs := -1
+		if f[0] == host {
+			hs = 2
+		} else if has_prefix(f[0], "*.") && has_suffix_s(host, substr(f[0], 1, len(f[0]))) {
+			hs = 1
+		} else if f[0] == "" {
+			hs = 0
+		}
+		if hs < 0 || !path_under(path, f[1]) {
+			continue
+		}
+		if hs > bh || (hs == bh && len(f[1]) > bp) {
+			best = f[2]
+			bh = hs
+			bp = len(f[1])
+		}
+	}
+	return best
+}
+
+func has_suffix_s(s, suf) (r) {
+	return len(s) >= len(suf) && substr(s, len(s)-len(suf), len(s)) == suf
+}
+
+// /api matches /api, /api/ and /api/x, never /apix
+func path_under(path, pre) (r) {
+	if pre == "/" || pre == "" || path == pre {
+		return true
+	}
+	if has_suffix_s(pre, "/") {
+		return has_prefix(path, pre)
+	}
+	return has_prefix(path, pre+"/")
+}
+
+func ingress_reply(c, status, msg) {
+	write_bytes(c, bytes("HTTP/1.1 "+status+"\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: "+str(len(msg)+1)+"\r\n\r\n"+msg+"\n"))
+	close(c)
+}
+
+func ingress_conn(c, rr) {
+	all := read_head(c)
+	if all == "" {
+		close(c)
+		return
+	}
+	first := substr(all, 0, index(all, "\r\n"))
+	parts := split(first, " ")
+	path := "/"
+	if len(parts) >= 2 {
+		path = parts[1]
+	}
+	q := index(path, "?")
+	if q >= 0 {
+		path = substr(path, 0, q)
+	}
+	host := ""
+	for _, l := range split(substr(all, 0, index(all, "\r\n\r\n")), "\r\n") {
+		if index(to_lower(l), "host:") == 0 {
+			host = to_lower(trim(substr(l, 5, len(l))))
+		}
+	}
+	pc := index(host, ":")
+	if pc >= 0 {
+		host = substr(host, 0, pc)
+	}
+	key := ingress_route(read_file(svc_file("ingress")), host, path)
+	if key == "" {
+		ingress_reply(c, "404 Not Found", "colony ingress: no route for "+host+path)
+		return
+	}
+	backends := []string{}
+	for _, l := range split(read_file(svc_file(key)), "\n") {
+		if trim(l) != "" {
+			backends = append(backends, trim(l))
+		}
+	}
+	b := -1
+	k := 0
+	for k < len(backends) && b < 0 {
+		hp := backends[(rr+k)%len(backends)]
+		j := index(hp, ":")
+		if j > 0 {
+			b = dial(substr(hp, 0, j), parse_int(substr(hp, j+1, len(hp))))
+		}
+		k = k + 1
+	}
+	if b < 0 {
+		ingress_reply(c, "503 Service Unavailable", "colony ingress: no ready backend for "+host+path)
+		return
+	}
+	if !forward_head(c, b, all) {
+		close(b)
+		close(c)
+		return
+	}
+	fin := make(chan int)
+	go pump(c, b, fin)
+	go pump(b, c, fin)
+	got := <-fin
+	got = got + <-fin
+	close(b)
+	close(c)
+}
+
+func listen_ingress(host, port) {
+	s := listen_on(host, port)
+	if s < 0 {
+		eprintln("{\"error\":\"ingress port busy or not allowed\",\"host\":" + json_quote(host) + ",\"port\":" + str(port) + "}")
+		return
+	}
+	eprintln("{\"ingress\":" + str(port) + ",\"host\":" + json_quote(host) + "}")
+	rr := 0
+	for {
+		c := accept(s)
+		if c >= 0 {
+			go ingress_conn(c, rr)
+			rr = rr + 1
+		}
+	}
 }
 
 func svc_file(key) (r) {
@@ -182,6 +328,23 @@ func sync_services(svcs, host, started) {
 	}
 	if read_file(home()+"/view/hosts") != hl {
 		write_file(home()+"/view/hosts", hl)
+	}
+	routes := ""
+	for _, sv := range svcs {
+		for _, ig := range sv.ingress {
+			if sv.cluster_ip != "" {
+				i := index(ig, "/")
+				routes = routes + substr(ig, 0, i) + "\t" + substr(ig, i, len(ig)) + "\tip-" + sv.cluster_ip + "\n"
+			}
+		}
+	}
+	if read_file(svc_file("ingress")) != routes {
+		write_file(svc_file("ingress"), routes)
+	}
+	// the ingress listener: its port and host come in through started (set by agent/node)
+	if started["ingress-port"] > 0 && !has(started, "ingress-on") {
+		started["ingress-on"] = 1
+		go listen_ingress(host, started["ingress-port"])
 	}
 	for _, sv := range svcs {
 		if sv.port > 0 {

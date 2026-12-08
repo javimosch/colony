@@ -36,6 +36,7 @@ type Pod struct {
 	startup_timeout_ms int
 	cpu string
 	port int
+	ingress []string
 }
 
 type Inst struct {
@@ -62,6 +63,7 @@ type Svc struct {
 	cluster_ip string
 	cport int
 	alias string
+	ingress []string
 }
 
 type Beat struct {
@@ -255,6 +257,14 @@ func check_pod(raw) (r) {
 	}
 	if p.oci != "" && len(p.volumes) > 0 && p.replicas > 1 && p.kind != "stateful" {
 		return "an oci pod with volumes runs one replica (each disk is locked by its VM); kind stateful gives each replica its own"
+	}
+	for _, ig := range p.ingress {
+		if !ingress_ok(ig) {
+			return "ingress entries are HOST/PATH or /PATH (host [a-z0-9.-], may start with *.), and need expose"
+		}
+	}
+	if len(p.ingress) > 0 && p.expose == 0 {
+		return "ingress needs expose"
 	}
 	if p.port < 0 || p.port > 65535 || (p.port > 0 && p.expose == 0) {
 		return "port is the service port on its cluster IP (1..65535) and needs expose"
@@ -871,6 +881,23 @@ func alloc_ip(dir, pre, name) (r) {
 	return ""
 }
 
+func ingress_ok(ig) (r) {
+	i := index(ig, "/")
+	if i < 0 || len(ig) > 300 || contains(ig, " ") || contains(ig, "\t") {
+		return false
+	}
+	h := substr(ig, 0, i)
+	if has_prefix(h, "*.") {
+		h = substr(h, 2, len(h))
+	}
+	for _, k := range upto(len(h)) {
+		if !contains("abcdefghijklmnopqrstuvwxyz0123456789.-", substr(h, k, k+1)) {
+			return false
+		}
+	}
+	return true
+}
+
 func svc_cport(p) (r) {
 	if p.port > 0 {
 		return p.port
@@ -889,11 +916,11 @@ func services_of(pods, insts, dir) (r) {
 					b = append(b, i.addr+":"+str(i.port))
 				}
 			}
-			out = append(out, Svc{name: p.name, port: p.expose, backends: b, mode: p.expose_mode, cluster_ip: alloc_ip(dir, "127.77", p.name), cport: svc_cport(p), alias: ""})
+			out = append(out, Svc{name: p.name, port: p.expose, backends: b, mode: p.expose_mode, cluster_ip: alloc_ip(dir, "127.77", p.name), cport: svc_cport(p), alias: "", ingress: p.ingress})
 			// each instance's own address: a pod IP (port 0: no node port)
 			for _, i := range insts {
 				if i.pod == p.name && i.state == "Running" && i.port > 0 && i.addr != "" {
-					out = append(out, Svc{name: i.name, port: 0, backends: []string{i.addr + ":" + str(i.port)}, mode: p.expose_mode, cluster_ip: alloc_ip(dir, "127.78", i.name), cport: svc_cport(p), alias: i.name + "." + p.name})
+					out = append(out, Svc{name: i.name, port: 0, backends: []string{i.addr + ":" + str(i.port)}, mode: p.expose_mode, cluster_ip: alloc_ip(dir, "127.78", i.name), cport: svc_cport(p), alias: i.name + "." + p.name, ingress: []string{}})
 				}
 			}
 		}

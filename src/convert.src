@@ -227,6 +227,7 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	}
 	// service in front of these pods: a Service whose selector matches the labels
 	expose := 0
+	svn := ""
 	for _, sd := range svcs {
 		sb := str(sd)
 		sel := ykids(m, sb, "spec.selector")
@@ -239,6 +240,7 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		if hit && expose == 0 {
 			expose = parse_int(yv(m, sb, "spec.ports.0.port"))
 			look["svcused\t"+sb] = "1"
+			svn = yv(m, sb, "metadata.name")
 			sn := k_name(yv(m, sb, "metadata.name"))
 			if sn != name {
 				cv_note(acc, what, "Service "+sn+" becomes this pod's expose port; other pods reach it as "+name+" (not "+sn+") and COLONY_SVC_"+to_upper(replace(name, "-", "_")))
@@ -251,6 +253,15 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 				cv_note(acc, what, "Service type "+ty+": colony exposes the port on every node already")
 			}
 		}
+	}
+	if svn != "" && look["ing\t"+svn] != "" {
+		ig := []string{}
+		for _, l := range split(look["ing\t"+svn], "\n") {
+			if l != "" {
+				ig = append(ig, l)
+			}
+		}
+		f = f + ",\"ingress\":" + cv_strs(ig)
 	}
 	port_expr := "$PORT"
 	if expose > 0 && vm {
@@ -525,6 +536,38 @@ func convert_yaml(text, with_secrets, kernel) (r) {
 			look["seckeys\t"+on] = ks
 		} else if kind == "Service" {
 			svcs = append(svcs, d)
+		} else if kind == "Ingress" {
+			// rules become ingress entries (host/path) on the pod behind each Service
+			if len(ykids(m, b, "spec.tls")) > 0 {
+				cv_note(acc, "Ingress/"+on, "tls dropped: colony's ingress speaks plain HTTP (terminate TLS in front of it)")
+			}
+			if yv(m, b, "spec.defaultBackend.service.name") != "" {
+				dn := yv(m, b, "spec.defaultBackend.service.name")
+				look["ing\t"+dn] = look["ing\t"+dn] + "/\n"
+			}
+			if len(ykids(m, b, "spec.rules")) == 0 && yv(m, b, "spec.defaultBackend.service.name") == "" {
+				cv_note(acc, "Ingress/"+on, "not converted (no rules and no default backend)")
+			}
+			for _, ri := range ykids(m, b, "spec.rules") {
+				rb := "spec.rules." + ri
+				h := to_lower(yv(m, b, rb+".host"))
+				for _, pi := range ykids(m, b, rb+".http.paths") {
+					pb := rb + ".http.paths." + pi
+					pth := yv(m, b, pb+".path")
+					if pth == "" {
+						pth = "/"
+					}
+					if yv(m, b, pb+".pathType") == "Exact" {
+						cv_note(acc, "Ingress/"+on, "path "+pth+": Exact is treated as a prefix")
+					}
+					sv := yv(m, b, pb+".backend.service.name")
+					if sv == "" {
+						cv_note(acc, "Ingress/"+on, "path "+pth+": only service backends are converted")
+						continue
+					}
+					look["ing\t"+sv] = look["ing\t"+sv] + h + pth + "\n"
+				}
+			}
 		}
 	}
 	for _, d := range upto(n) {
@@ -535,7 +578,7 @@ func convert_yaml(text, with_secrets, kernel) (r) {
 			cv_workload(m, d, kind, acc, look, svcs)
 		} else if kind == "PersistentVolumeClaim" {
 			cv_note(acc, kind+"/"+on, "nothing to create: colony makes a volume on first use (size and storage class dropped)")
-		} else if kind != "ConfigMap" && kind != "Secret" && kind != "Service" {
+		} else if kind != "ConfigMap" && kind != "Secret" && kind != "Service" && kind != "Ingress" {
 			if kind == "" {
 				kind = "(no kind)"
 			}

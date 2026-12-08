@@ -111,6 +111,31 @@ and Secret volumes:
   default `tcp` mode passes bytes untouched. `tests/net.sh` covers all of
   this.
 
+## Cluster IPs, pod IPs and Ingress
+
+- **Cluster IPs:** every exposed pod gets a stable service address in
+  `127.77.0.0/16`. Every 127.x address is local on Linux, so each node's proxy
+  listens on it without root, like kube-proxy. The service's name resolves to
+  it, so two services can share one port: set `"port": 5432` and clients use
+  `db:5432` while the node port (`expose`) stays unique. The cluster IP also
+  answers on the `expose` port. Jails see Kubernetes-style
+  `DB_SERVICE_HOST` / `DB_SERVICE_PORT` in `/colony/services.env`.
+- **Pod IPs:** each running instance gets its own address in
+  `127.78.0.0/16`, named `db-0`, `db-0.db` and `db-0.db.colony`, so a pod can
+  reach one particular replica on the service port.
+- **Ingress:** `colony agent --ingress-port 8080` (or `colony node
+  --ingress-port 8080`) starts one HTTP listener on the node. Pods declare
+  routes with `"ingress": ["shop.example/", "*.shop.example/", "/api"]`. The
+  most specific host wins (exact, then `*.suffix`, then any), then the longest
+  path prefix. A route with no ready backend gets 503 and no matching route
+  gets 404. The proxy sets `X-Forwarded-For` and `X-Real-IP`. `convert` turns
+  Kubernetes Ingress rules into these entries.
+- **Limits:** these addresses are node-local loopback, so only host-network
+  pods (cell `net: host`) use them. spore guests do not. There is no TLS at
+  the ingress (terminate in front of it) and no network policies. Ports below
+  1024 need the node to be allowed to bind them (root, or
+  `net.ipv4.ip_unprivileged_port_start`).
+
 ## From Kubernetes YAML
 
 ```sh
@@ -681,10 +706,10 @@ builds with machin v0.150.0 and runs the conformance check and the suites.
 - no fencing of partitioned nodes (see above)
 - images are app tarballs run with the host's /usr, not OCI images: no layers or registry protocol
 - an image download blocks that node's reconcile loop until it finishes (2-minute cap)
-- networking: loopback-only or host net; services are TCP only, no pod overlay (after 1.0), service ports are not removed until the agent restarts
+- networking: cluster and pod IPs are node-local loopback addresses served by each node's proxy, not a routed overlay; services are TCP only; listeners are not removed until the agent restarts; ingress is plain HTTP
 - `net: host` jails share the node's network: the port isolation you would get from network namespaces is not there
 - probes and ready checks run on the node, not inside the jail
-- CPU is not scheduled; `mem` is the only resource request
+- a cpu cap needs the cgroup cpu controller delegated to the node's user
 - `runtime: spore` is a spike: jobs and workers only, about 5 s per guest with a distro kernel
 - rolling replace is per node: across nodes, updates run in parallel
 

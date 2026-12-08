@@ -2,7 +2,7 @@
   "colony": "a lightweight orchestrator whose pods are cell jails",
   "one_liner": "Declare pods as JSON; colony keeps their instances running as cell jails on one machine or across a few nodes.",
   "model": {
-    "pod": "a JSON spec: name, cmd[], replicas, restart, net, mem, probe[], expose, binds[], volumes[], files[], expose_mode, oci, volume_mib, startup, startup_timeout_ms, cpu, image, env[], secrets[]",
+    "pod": "a JSON spec: name, cmd[], replicas, restart, net, mem, probe[], expose, binds[], volumes[], files[], expose_mode, oci, volume_mib, startup, startup_timeout_ms, cpu, port, ingress[], image, env[], secrets[]",
     "instance": "one replica of a pod, named <pod>-<i>, running as a detached cell jail on one node",
     "local mode": "no server: desired state is $COLONY_HOME/pods, `colony agent` reconciles it",
     "cluster mode": "`colony server` holds desired state and places instances; `colony node` runs them; the CLI talks to the server when COLONY_SERVER is set",
@@ -39,7 +39,9 @@
     "oci": "oci: \"nginx:1.27-alpine\" on a runtime spore pod with a kernel (no initrd): the node pulls the image (public registries, bearer token, every blob checked against its digest), flattens it in a jail and boots it as a VM; image Entrypoint+Cmd, Env and WorkingDir apply, pod cmd replaces Entrypoint+Cmd, pod env adds to Env. The instance reason is \"pulling image\" meanwhile. Needs a static busybox on the node (COLONY_BUSYBOX). Storage: up to four volumes, each an ext4 disk (volumes/NAME.img, size volume_mib, default 1024, replicas 1; more than one needs a spore with several --disk), secrets as env and files, delivered in an appended initrd archive (never on the kernel command line); colony stop sends SIGTERM to the app, then syncs and unmounts. Private registries: colony registry set HOST (user:password on stdin), used for Bearer token requests or Basic auth; nodes receive only the logins they need",
     "cpu": "cpu: cores (\"0.5\", \"2\", \"500m\"), a request scheduled against node cpu_capacity (core count, or colony node --cpu-capacity); also a cell --cpu cap where the cgroup cpu controller is delegated (else uncapped, warned); spore pods: scheduling only",
     "stateful": "kind stateful (StatefulSet): replicas name-0.., ordered start (i waits for i-1 Running+ready, also when scheduling), a volume per replica (vol-name-i, pinned), COLONY_SVC_NAME_i=host:port per replica in /colony/services.env; scale-down removes the highest, keeps volumes",
-    "daemon": "kind daemon (DaemonSet): one instance per Ready uncordoned node matching node_selector, named name-<node> (name-local with the local agent); replicas ignored; volumes are per instance (vol-name-<node>)"
+    "daemon": "kind daemon (DaemonSet): one instance per Ready uncordoned node matching node_selector, named name-<node> (name-local with the local agent); replicas ignored; volumes are per instance (vol-name-<node>)",
+    "cluster_ip": "every exposed pod: a cluster IP in 127.77/16 (stable, allocated by the server or local agent), proxied by every node on port (default expose) and on expose; names resolve to it; NAME_SERVICE_HOST/PORT in /colony/services.env; each running instance: a pod IP in 127.78/16 named inst, inst.pod, inst.pod.colony. Loopback: host-network pods only",
+    "ingress": "ingress: [\"host/path\", \"*.host/path\", \"/path\"] on an exposed pod; colony agent|node --ingress-port N runs one HTTP listener per node; most specific host, then longest path prefix; 503 no ready backend, 404 no route; plain HTTP; convert maps Ingress"
   },
   "commands": {
     "apply -f FILE": "declare or update a pod",

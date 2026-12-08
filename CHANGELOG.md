@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Cluster IPs: every exposed pod gets a stable address in 127.77/16, proxied
+  on every node; names resolve to it; `port` sets the service port, so
+  services can share one; `NAME_SERVICE_HOST/PORT`.
+- Pod IPs: each running instance gets an address in 127.78/16 (`db-0`,
+  `db-0.db`).
+- Ingress: `--ingress-port` on agent/node; pods declare `ingress` host/path
+  routes; `convert` maps Kubernetes Ingress.
+- Service names now resolve to the cluster IP instead of the node address.
+
 ## v1.8.0 (2026-12-08) — StatefulSet and DaemonSet modes
 
 - `kind: stateful` (StatefulSet): ordered start, a volume per replica,
