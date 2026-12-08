@@ -1,7 +1,7 @@
 # colony and k3s: how compatible is it?
 
 An estimate, not a measurement. It was written for v1.3.0 (2026-12-08) and
-updated the same day after the four gaps below were worked on (unreleased). The percentages are a judgement of how much of each
+updated for v1.4.0 the same day, after the four gaps below were closed. The percentages are a judgement of how much of each
 Kubernetes feature small and medium setups use that colony covers.
 
 ## Direct compatibility

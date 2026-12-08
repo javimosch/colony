@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.4.0 (2026-12-08) — k3s gaps: OCI images, convert, networking, config files
 
 - OCI images (k3s gap 1): `oci` on spore pods, `colony pull`; layers
   flattened in a cell jail (needs cell `--tmp-mib`); `convert --kernel` turns
