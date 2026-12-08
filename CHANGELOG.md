@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `kubectl port-forward` (SPDY/3.1 tunneled in a WebSocket), to any pod
+  port in any net mode, through a relay run by `cell exec`.
 - `kubectl exec` (WebSocket, no TTY), through `cell exec` on the node. Needs
   cell with `cell exec`.
 - `kubectl rollout history` and `rollout undo`: Deployment revisions as

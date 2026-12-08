@@ -200,7 +200,11 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   filter. There is no TTY: `-t` is accepted, but full-screen programs will
   not work. Scoped tokens need the `edit` role. Pods with `runtime: spore`
   are not supported.
-- `port-forward` is not available yet.
+- `kubectl port-forward` works (kubectl 1.31 or later, which tunnels
+  SPDY/3.1 in a WebSocket). Any port of the pod works, whatever its `net`
+  mode: on the node, a small bash relay runs inside the pod's jail through
+  `cell exec` and connects to `127.0.0.1:PORT` there. A connection ends when
+  the pod closes its side. Scoped tokens need the `edit` role.
 - Checked with kubectl v1.37.3 (`tests/kubectl.sh`, which skips when
   kubectl is missing): `apply -f`, re-`apply`, `apply --server-side`, `get`,
   `label`, `scale`, `edit`, `patch --type=json`, `get -o yaml | replace`,

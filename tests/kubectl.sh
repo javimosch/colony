@@ -66,5 +66,11 @@ kubectl rollout history deploy/web 2>&1 | grep -c "^[0-9]" | grep -q "^[2-9]" &&
 o=$(kubectl rollout undo deploy/web 2>&1); echo "$o" | grep -q "rolled back" && [ "$(kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}')" = x ] && ok "kubectl rollout undo" || ko "undo: $o image=$(kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}')"
 o=$(kubectl exec web-0 -- sh -c 'echo in $(hostname); exit 4' 2>&1); rc=$?; [ "$rc" = 4 ] && echo "$o" | grep -q "in web-0" && ok "kubectl exec: output and exit code 4" || ko "exec: rc=$rc $o"
 [ "$(echo piped | kubectl exec -i web-0 -- cat 2>&1)" = piped ] && ok "kubectl exec -i (stdin)" || ko "exec -i: $(echo piped | kubectl exec -i web-0 -- cat 2>&1)"
+LP=$("$(dirname "$0")/freeport")
+kubectl port-forward pod/web-0 $LP:7070 > $T/pf.out 2>&1 & PF=$!
+kubectl exec web-0 -- sh -c 'cd /tmp && echo via-port-forward > pf.html && (python3 -m http.server 7070 --bind 127.0.0.1 >/dev/null 2>&1 &)' >/dev/null 2>&1
+i=0; while [ $i -lt 40 ] && ! curl -s -m 2 http://127.0.0.1:$LP/pf.html 2>/dev/null | grep -q via-port-forward; do sleep 0.3; i=$((i+1)); done
+curl -s -m 3 http://127.0.0.1:$LP/pf.html | grep -q via-port-forward && curl -s -m 3 http://127.0.0.1:$LP/pf.html | grep -q via-port-forward && ok "kubectl port-forward (two requests)" || ko "port-forward: $(cat $T/pf.out)"
+kill $PF 2>/dev/null
 o=$(kubectl delete -f $T/app.yaml 2>&1); echo "$o" | grep -q 'deployment.apps "web" deleted' && waitfor '[ "$(n)" -eq 0 ]' && ok "kubectl delete -f: pods gone" || ko "delete: $o"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

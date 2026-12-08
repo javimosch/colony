@@ -1,0 +1,305 @@
+// kpf.src — kubectl port-forward.
+//
+// kubectl 1.31+ tunnels SPDY/3.1 through a WebSocket
+// (SPDY/3.1+portforward.k8s.io): binary messages carry the SPDY byte stream.
+// Per forwarded connection kubectl opens two streams, error then data, with
+// headers streamtype, port and requestid. Header blocks are zlib with the
+// SPDY/3 dictionary and one context per direction: incoming blocks are read
+// by inflating [a stored block holding the dictionary] + everything received
+// so far + an empty final block; outgoing replies are stored (uncompressed)
+// blocks. The node side is cell exec of a bash relay to 127.0.0.1:PORT inside
+// the pod's jail, so any port in any net mode works.
+
+var pf_dict_hex = "000000076f7074696f6e73000000046865616400000004706f7374000000037075740000000664656c657465000000057472616365000000066163636570740000000e6163636570742d636861727365740000000f6163636570742d656e636f64696e670000000f6163636570742d6c616e67756167650000000d6163636570742d72616e6765730000000361676500000005616c6c6f770000000d617574686f72697a6174696f6e0000000d63616368652d636f6e74726f6c0000000a636f6e6e656374696f6e0000000c636f6e74656e742d6261736500000010636f6e74656e742d656e636f64696e6700000010636f6e74656e742d6c616e67756167650000000e636f6e74656e742d6c656e67746800000010636f6e74656e742d6c6f636174696f6e0000000b636f6e74656e742d6d64350000000d636f6e74656e742d72616e67650000000c636f6e74656e742d74797065000000046461746500000004657461670000000665787065637400000007657870697265730000000466726f6d00000004686f73740000000869662d6d617463680000001169662d6d6f6469666965642d73696e63650000000d69662d6e6f6e652d6d617463680000000869662d72616e67650000001369662d756e6d6f6469666965642d73696e63650000000d6c6173742d6d6f646966696564000000086c6f636174696f6e0000000c6d61782d666f72776172647300000006707261676d610000001270726f78792d61757468656e7469636174650000001370726f78792d617574686f72697a6174696f6e0000000572616e676500000007726566657265720000000b72657472792d61667465720000000673657276657200000002746500000007747261696c6572000000117472616e736665722d656e636f64696e6700000007757067726164650000000a757365722d6167656e74000000047661727900000003766961000000077761726e696e67000000107777772d61757468656e746963617465000000066d6574686f64000000036765740000000673746174757300000006323030204f4b0000000776657273696f6e00000008485454502f312e310000000375726c000000067075626c69630000000a7365742d636f6f6b69650000000a6b6565702d616c697665000000066f726967696e313030313031323031323032323035323036333030333032333033333034333035333036333037343032343035343036343037343038343039343130343131343132343133343134343135343136343137353032353034353035323033204e6f6e2d417574686f726974617469766520496e666f726d6174696f6e323034204e6f20436f6e74656e74333031204d6f766564205065726d616e656e746c7934303020426164205265717565737434303120556e617574686f72697a656434303320466f7262696464656e343034204e6f7420466f756e6435303020496e7465726e616c20536572766572204572726f72353031204e6f7420496d706c656d656e746564353033205365727669636520556e617661696c61626c654a616e20466562204d617220417072204d6179204a756e204a756c204175672053657074204f6374204e6f76204465632030303a30303a3030204d6f6e2c205475652c205765642c205468752c204672692c205361742c2053756e2c20474d546368756e6b65642c746578742f68746d6c2c696d6167652f706e672c696d6167652f6a70672c696d6167652f6769662c6170706c69636174696f6e2f786d6c2c6170706c69636174696f6e2f7868746d6c2b786d6c2c746578742f706c61696e2c746578742f6a6176617363726970742c7075626c6963707269766174656d61782d6167653d677a69702c6465666c6174652c73646368636861727365743d7574662d38636861727365743d69736f2d383835392d312c7574662d2c2a2c656e713d302e"
+
+func pf_u32(b, o) (r) {
+	return (byte_at(b, o) << 24) | (byte_at(b, o+1) << 16) | (byte_at(b, o+2) << 8) | byte_at(b, o+3)
+}
+
+func pf_be32(n) (b) {
+	b = bytes_concat(kx_byte((n>>24)&255), kx_byte((n>>16)&255))
+	b = bytes_concat(b, kx_byte((n>>8)&255))
+	return bytes_concat(b, kx_byte(n&255))
+}
+
+// a control frame: type, flags, payload
+func pf_ctrl(typ, flags, payload) (f) {
+	n := len(payload)
+	h := bytes_concat(from_hex("8003"), kx_byte((typ>>8)&255))
+	h = bytes_concat(h, kx_byte(typ&255))
+	h = bytes_concat(h, kx_byte(flags))
+	h = bytes_concat(h, kx_byte((n>>16)&255))
+	h = bytes_concat(h, kx_byte((n>>8)&255))
+	h = bytes_concat(h, kx_byte(n&255))
+	return bytes_concat(h, payload)
+}
+
+func pf_data(sid, fin, payload) (f) {
+	n := len(payload)
+	h := pf_be32(sid & 2147483647)
+	fl := 0
+	if fin {
+		fl = 1
+	}
+	h = bytes_concat(h, kx_byte(fl))
+	h = bytes_concat(h, kx_byte((n>>16)&255))
+	h = bytes_concat(h, kx_byte((n>>8)&255))
+	h = bytes_concat(h, kx_byte(n&255))
+	return bytes_concat(h, payload)
+}
+
+// a stored deflate block (not final)
+func pf_stored(d) (b) {
+	n := len(d)
+	x := 65535 - n
+	b = bytes_concat(from_hex("00"), kx_byte(n&255))
+	b = bytes_concat(b, kx_byte((n>>8)&255))
+	b = bytes_concat(b, kx_byte(x&255))
+	b = bytes_concat(b, kx_byte((x>>8)&255))
+	return bytes_concat(b, d)
+}
+
+// SYN_REPLY with no headers; the first block of the connection opens the zlib stream
+func pf_reply(sid, first) (f) {
+	z := pf_stored(from_hex("00000000"))
+	if first {
+		z = bytes_concat(from_hex("78bbe3c6a7c2"), z)
+	}
+	return pf_ctrl(2, 0, bytes_concat(pf_be32(sid), z))
+}
+
+// header pairs (name, value, ...) from an uncompressed SPDY/3 header block
+func pf_pairs(b) (r) {
+	r = []string{}
+	if len(b) < 4 {
+		return r
+	}
+	n := pf_u32(b, 0)
+	o := 4
+	k := 0
+	for k < 2*n && k < 128 && o+4 <= len(b) {
+		ln := pf_u32(b, o)
+		o = o + 4
+		if o+ln > len(b) {
+			return r
+		}
+		r = append(r, bytes_str(bytes_sub(b, o, o+ln)))
+		o = o + ln
+		k = k + 1
+	}
+	return r
+}
+
+func pf_header(pairs, name) (v) {
+	k := 0
+	for k+1 < len(pairs) {
+		if pairs[k] == name {
+			return pairs[k+1]
+		}
+		k = k + 2
+	}
+	return ""
+}
+
+// the relay run inside the pod's jail: one TCP connection to 127.0.0.1:$1.
+// The end of kubectl's side only stops the writer (bash cannot half-close a
+// socket); the relay ends when the pod closes its side, as with Kubernetes.
+func pf_relay() (s) {
+	return "exec 3<>/dev/tcp/127.0.0.1/$1 || exit 7; exec 4<&0; cat <&4 >&3 & a=$!; cat <&3; kill $a 2>/dev/null; exit 0"
+}
+
+// node -> kubectl for one forwarded connection
+func pf_back(conn, nd, did, eid, port, name) {
+	sent := 0
+	rc := "137"
+	msg := ""
+	for {
+		ch, d, ok := kx_read(nd)
+		if !ok {
+			break
+		}
+		if ch == 3 {
+			rc = trim(bytes_str(d))
+			break
+		}
+		if ch == 2 {
+			msg = msg + bytes_str(d)
+			continue
+		}
+		if ch == 1 && len(d) > 0 {
+			k := 0
+			for k < len(d) {
+				e := k + 32768
+				if e > len(d) {
+					e = len(d)
+				}
+				if ws_send_bytes(conn, pf_data(did, false, bytes_sub(d, k, e))) < 0 {
+					break
+				}
+				k = e
+			}
+			sent = sent + len(d)
+		}
+	}
+	ws_send_bytes(conn, pf_data(did, true, bytes("")))
+	if rc != "0" && sent == 0 {
+		why := "connection refused"
+		if rc == "125" {
+			why = "cannot enter the pod"
+		}
+		ws_send_bytes(conn, pf_data(eid, false, bytes("error forwarding port "+port+" to pod "+name+": "+why)))
+	}
+	ws_send_bytes(conn, pf_data(eid, true, bytes("")))
+	sock_shutdown(nd, "both")
+}
+
+// kubectl port-forward: GET/POST .../namespaces/NS/pods/NAME/portforward, upgraded
+func kube_portforward(req, ns, name) (r) {
+	if len(kube_pods(ns, name)) != 1 {
+		return kube_status(404, "Not Found", "pods \""+name+"\" not found")
+	}
+	if is_ws_request(req) != 1 {
+		return kube_status(400, "BadRequest", "port-forward needs a WebSocket upgrade (kubectl 1.31 or later)")
+	}
+	want := "SPDY/3.1+portforward.k8s.io"
+	if !contains(header(req, "sec-websocket-protocol"), want) {
+		return kube_status(400, "BadRequest", "port-forward speaks "+want)
+	}
+	nm := trim(read_file(sdir() + "/assign/" + name))
+	n := parse(read_file(sdir()+"/nodes/"+nm+".json"), NodeStatus{})
+	if nm == "" || n.api_port <= 0 {
+		return kube_status(404, "Not Found", "pod "+name+" is not placed on a node")
+	}
+	key := header(req, "sec-websocket-key")
+	tok := node_token_for(nm)
+	return hijack(func(conn) {
+		write(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+ws_accept(key)+"\r\nSec-WebSocket-Protocol: "+want+"\r\n\r\n")
+		pf_session(ws_conn_server(conn), n.addr, n.api_port, tok, name)
+		close(conn)
+	})
+}
+
+func pf_session(c, addr, aport, tok, name) {
+	conn := c.fd
+	dict := from_hex(pf_dict_hex)
+	pre := pf_stored(dict)
+	zacc := bytes("")
+	zstarted := false
+	zout := 0
+	replied := false
+	buf := bytes("")
+	errs := make(map[string]int)
+	nodes := make(map[int]int)
+	opened := []int{}
+	alive := true
+	for alive {
+		op, d, ok := ws_next_message(c)
+		if ok != 1 {
+			break
+		}
+		if op != 2 {
+			continue
+		}
+		buf = bytes_concat(buf, d)
+		for len(buf) >= 8 {
+			ln := (byte_at(buf, 5) << 16) | (byte_at(buf, 6) << 8) | byte_at(buf, 7)
+			if len(buf) < 8+ln {
+				break
+			}
+			fl := byte_at(buf, 4)
+			hdr := bytes_sub(buf, 0, 8)
+			p := bytes_sub(buf, 8, 8+ln)
+			ctl := byte_at(buf, 0) >= 128
+			typ := (byte_at(buf, 2) << 8) | byte_at(buf, 3)
+			buf = bytes_sub(buf, 8+ln, len(buf))
+			if !ctl {
+				did := pf_u32(hdr, 0) & 2147483647
+				if has(nodes, did) {
+					nd := nodes[did]
+					if len(p) > 0 {
+						write_bytes(nd, kx_frame(0, p))
+					}
+					if (fl & 1) == 1 {
+						write_bytes(nd, kx_frame(255, bytes("")))
+					}
+				}
+				continue
+			}
+			if typ == 3 && ln >= 4 {
+				rs := pf_u32(p, 0) & 2147483647
+				if has(nodes, rs) {
+					write_bytes(nodes[rs], kx_frame(255, bytes("")))
+				}
+				continue
+			}
+			if typ == 6 {
+				ws_send_bytes(conn, pf_ctrl(6, 0, p))
+				continue
+			}
+			if typ == 7 {
+				alive = false
+				break
+			}
+			if typ != 1 || ln < 10 {
+				continue
+			}
+			sid := pf_u32(p, 0) & 2147483647
+			hb := bytes_sub(p, 10, len(p))
+			if !zstarted {
+				if len(hb) < 6 {
+					alive = false
+					break
+				}
+				hb = bytes_sub(hb, 6, len(hb))
+				zstarted = true
+			}
+			zacc = bytes_concat(zacc, hb)
+			out := deflate_decompress(bytes_concat(bytes_concat(pre, zacc), from_hex("010000ffff")))
+			if len(out) < len(dict)+zout {
+				alive = false
+				break
+			}
+			blk := bytes_sub(out, len(dict)+zout, len(out))
+			zout = zout + len(blk)
+			hs := pf_pairs(blk)
+			ws_send_bytes(conn, pf_reply(sid, !replied))
+			replied = true
+			kind := pf_header(hs, "streamtype")
+			port := pf_header(hs, "port")
+			rid := pf_header(hs, "requestid")
+			if kind == "error" {
+				errs[rid] = sid
+				continue
+			}
+			pn := parse_int(port)
+			if kind != "data" || pn <= 0 || pn > 65535 || str(pn) != port || !has(errs, rid) {
+				ws_send_bytes(conn, pf_data(sid, true, bytes("")))
+				continue
+			}
+			nd := dial(addr, aport)
+			okn := nd >= 0
+			if okn {
+				cmd := json([]string{"bash", "-c", pf_relay(), "pf", port})
+				write(nd, "GET /v1/exec/"+name+"?stdin=1&cmd="+url_encode(cmd)+" HTTP/1.1\r\nHost: node\r\nAuthorization: Bearer "+tok+"\r\nConnection: close\r\n\r\n")
+				okn = bytes_str(read_bytes_exact(nd, len(kx_greet))) == kx_greet
+			}
+			if !okn {
+				ws_send_bytes(conn, pf_data(sid, true, bytes("")))
+				ws_send_bytes(conn, pf_data(errs[rid], false, bytes("error forwarding port "+port+" to pod "+name+": cannot reach its node")))
+				ws_send_bytes(conn, pf_data(errs[rid], true, bytes("")))
+				if nd >= 0 {
+					close(nd)
+				}
+				continue
+			}
+			nodes[sid] = nd
+			opened = append(opened, nd)
+			go pf_back(conn, nd, sid, errs[rid], port, name)
+		}
+	}
+	for _, nd := range opened {
+		write_bytes(nd, kx_frame(255, bytes("")))
+		sock_shutdown(nd, "both")
+		close(nd)
+	}
+}
