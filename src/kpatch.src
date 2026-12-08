@@ -1,0 +1,381 @@
+// ---- Patches on stored Kubernetes objects (kubectl edit, scale, label) ----
+// Works on JSON text with the byte scanner from kube.src (jy_ws,
+// jy_scalar_end): strategic merge (lists of objects merged by "name", or
+// "containerPort"; $patch: delete; other $ directives dropped), JSON merge
+// patch (RFC 7386, lists replaced) and JSON patch (RFC 6902: add, replace,
+// remove, test).
+
+// the end of the value starting at i
+func jp_end(b, i) (r) {
+	i = jy_ws(b, i)
+	c := byte_at(b, i)
+	if c != 123 && c != 91 {
+		return jy_scalar_end(b, i)
+	}
+	depth := 0
+	j := i
+	for j < len(b) {
+		d := byte_at(b, j)
+		if d == 34 {
+			j = jy_scalar_end(b, j)
+			continue
+		}
+		if d == 123 || d == 91 {
+			depth = depth + 1
+		}
+		if d == 125 || d == 93 {
+			depth = depth - 1
+			if depth == 0 {
+				return j + 1
+			}
+		}
+		j = j + 1
+	}
+	return j
+}
+
+func jp_kind(v) (r) {
+	t := trim(v)
+	if index(t, "{") == 0 {
+		return "o"
+	}
+	if index(t, "[") == 0 {
+		return "a"
+	}
+	return "s"
+}
+
+// an object's members: keys (unquoted) and raw values, in order
+func jp_members(s) (ks, vs) {
+	ks = []string{}
+	vs = []string{}
+	b := bytes(s)
+	i := jy_ws(b, 0)
+	if i >= len(b) || byte_at(b, i) != 123 {
+		return ks, vs
+	}
+	i = jy_ws(b, i+1)
+	if byte_at(b, i) == 125 {
+		return ks, vs
+	}
+	for i < len(b) {
+		i = jy_ws(b, i)
+		ke := jy_scalar_end(b, i)
+		ks = append(ks, json_unquote(substr(s, i, ke)))
+		i = jy_ws(b, ke) + 1
+		vstart := jy_ws(b, i)
+		ve := jp_end(b, vstart)
+		vs = append(vs, substr(s, vstart, ve))
+		i = jy_ws(b, ve)
+		if i >= len(b) || byte_at(b, i) != 44 {
+			return ks, vs
+		}
+		i = i + 1
+	}
+	return ks, vs
+}
+
+func jp_items(s) (r) {
+	r = []string{}
+	b := bytes(s)
+	i := jy_ws(b, 0)
+	if i >= len(b) || byte_at(b, i) != 91 {
+		return r
+	}
+	i = jy_ws(b, i+1)
+	if byte_at(b, i) == 93 {
+		return r
+	}
+	for i < len(b) {
+		vstart := jy_ws(b, i)
+		ve := jp_end(b, vstart)
+		r = append(r, substr(s, vstart, ve))
+		i = jy_ws(b, ve)
+		if i >= len(b) || byte_at(b, i) != 44 {
+			return r
+		}
+		i = i + 1
+	}
+	return r
+}
+
+func jp_obj(ks, vs) (r) {
+	parts := []string{}
+	k := 0
+	for k < len(ks) {
+		parts = append(parts, json_quote(ks[k])+":"+vs[k])
+		k = k + 1
+	}
+	return "{" + join(parts, ",") + "}"
+}
+
+func jp_get(obj, key) (r) {
+	ks, vs := jp_members(obj)
+	k := 0
+	for k < len(ks) {
+		if ks[k] == key {
+			return vs[k]
+		}
+		k = k + 1
+	}
+	return ""
+}
+
+// the merge key of a list item, as "key=value" ("" = not keyed)
+func jp_item_key(item) (r) {
+	if jp_kind(item) != "o" {
+		return ""
+	}
+	for _, mk := range []string{"name", "containerPort", "mountPath", "ip"} {
+		v := jp_get(item, mk)
+		if v != "" {
+			return mk + "=" + v
+		}
+	}
+	return ""
+}
+
+func jp_merge_list(target, patch) (r) {
+	ti := jp_items(target)
+	pi := jp_items(patch)
+	keyed := len(pi) > 0
+	for _, p := range pi {
+		if jp_item_key(p) == "" {
+			keyed = false
+		}
+	}
+	if !keyed {
+		// primitive or unkeyed lists are replaced, without $ directives
+		out := []string{}
+		for _, p := range pi {
+			out = append(out, jp_merge("null", p, true))
+		}
+		return "[" + join(out, ",") + "]"
+	}
+	out := []string{}
+	used := make(map[string]int)
+	for _, t := range ti {
+		tk := jp_item_key(t)
+		res := t
+		gone := false
+		for _, p := range pi {
+			if tk != "" && jp_item_key(p) == tk {
+				used[tk] = 1
+				if json_unquote(jp_get(p, "$patch")) == "delete" {
+					gone = true
+				} else {
+					res = jp_merge(t, p, true)
+				}
+			}
+		}
+		if !gone {
+			out = append(out, res)
+		}
+	}
+	for _, p := range pi {
+		if !has(used, jp_item_key(p)) && json_unquote(jp_get(p, "$patch")) != "delete" {
+			out = append(out, jp_merge("null", p, true))
+		}
+	}
+	return "[" + join(out, ",") + "]"
+}
+
+// merge patch onto target; strategic: keyed lists merge, $ keys are directives
+func jp_merge(target, patch, strategic) (r) {
+	if jp_kind(patch) != "o" {
+		return trim(patch)
+	}
+	if jp_kind(target) != "o" {
+		target = "{}"
+	}
+	tk, tv := jp_members(target)
+	pk, pv := jp_members(patch)
+	k := 0
+	for k < len(pk) {
+		key := pk[k]
+		val := pv[k]
+		k = k + 1
+		if strategic && index(key, "$") == 0 {
+			continue
+		}
+		at := -1
+		x := 0
+		for x < len(tk) {
+			if tk[x] == key {
+				at = x
+			}
+			x = x + 1
+		}
+		if trim(val) == "null" {
+			if at >= 0 {
+				nk := []string{}
+				nv := []string{}
+				y := 0
+				for y < len(tk) {
+					if y != at {
+						nk = append(nk, tk[y])
+						nv = append(nv, tv[y])
+					}
+					y = y + 1
+				}
+				tk = nk
+				tv = nv
+			}
+			continue
+		}
+		cur := "null"
+		if at >= 0 {
+			cur = tv[at]
+		}
+		nvv := ""
+		if strategic && jp_kind(val) == "a" && jp_kind(cur) == "a" {
+			nvv = jp_merge_list(cur, val)
+		} else if strategic && jp_kind(val) == "a" {
+			nvv = jp_merge_list("[]", val)
+		} else {
+			nvv = jp_merge(cur, val, strategic)
+		}
+		if at >= 0 {
+			tv[at] = nvv
+		} else {
+			tk = append(tk, key)
+			tv = append(tv, nvv)
+		}
+	}
+	return jp_obj(tk, tv)
+}
+
+func jp_seg(s) (r) {
+	return replace(replace(s, "~1", "/"), "~0", "~")
+}
+
+// apply one JSON-patch operation at path segments segs; "" on failure
+func jp_at(doc, segs, op, value) (r) {
+	if len(segs) == 0 {
+		if op == "remove" {
+			return ""
+		}
+		return value
+	}
+	seg := segs[0]
+	if jp_kind(doc) == "o" {
+		ks, vs := jp_members(doc)
+		at := -1
+		k := 0
+		for k < len(ks) {
+			if ks[k] == seg {
+				at = k
+			}
+			k = k + 1
+		}
+		if len(segs) == 1 {
+			if op == "remove" {
+				if at < 0 {
+					return ""
+				}
+				nk := []string{}
+				nv := []string{}
+				y := 0
+				for y < len(ks) {
+					if y != at {
+						nk = append(nk, ks[y])
+						nv = append(nv, vs[y])
+					}
+					y = y + 1
+				}
+				return jp_obj(nk, nv)
+			}
+			if op == "replace" && at < 0 {
+				return ""
+			}
+			if at >= 0 {
+				vs[at] = value
+			} else {
+				ks = append(ks, seg)
+				vs = append(vs, value)
+			}
+			return jp_obj(ks, vs)
+		}
+		if at < 0 {
+			return ""
+		}
+		sub := jp_at(vs[at], segs[1:], op, value)
+		if sub == "" {
+			return ""
+		}
+		vs[at] = sub
+		return jp_obj(ks, vs)
+	}
+	if jp_kind(doc) == "a" {
+		items := jp_items(doc)
+		n := parse_int(seg)
+		if seg == "-" {
+			n = len(items)
+		}
+		if seg != "-" && str(n) != seg || n < 0 || n > len(items) {
+			return ""
+		}
+		if len(segs) == 1 {
+			out := []string{}
+			k := 0
+			for k <= len(items) {
+				if k == n && op == "add" {
+					out = append(out, value)
+				}
+				if k < len(items) {
+					if k == n && op == "replace" {
+						out = append(out, value)
+					} else if k == n && op == "remove" {
+					} else {
+						out = append(out, items[k])
+					}
+				}
+				k = k + 1
+			}
+			if (op == "replace" || op == "remove") && n >= len(items) {
+				return ""
+			}
+			return "[" + join(out, ",") + "]"
+		}
+		if n >= len(items) {
+			return ""
+		}
+		sub := jp_at(items[n], segs[1:], op, value)
+		if sub == "" {
+			return ""
+		}
+		items[n] = sub
+		return "[" + join(items, ",") + "]"
+	}
+	return ""
+}
+
+// RFC 6902; "" when an operation fails
+func json_patch(doc, ops) (r) {
+	for _, o := range jp_items(ops) {
+		op := json_unquote(jp_get(o, "op"))
+		path := json_unquote(jp_get(o, "path"))
+		val := jp_get(o, "value")
+		segs := []string{}
+		for _, sg := range split(substr(path, 1, len(path)), "/") {
+			segs = append(segs, jp_seg(sg))
+		}
+		if path == "" {
+			segs = []string{}
+		}
+		if op == "test" {
+			if json_field(doc, "."+join(segs, ".")) != json_unquote(val) {
+				return ""
+			}
+			continue
+		}
+		if op != "add" && op != "replace" && op != "remove" {
+			return ""
+		}
+		doc = jp_at(doc, segs, op, val)
+		if doc == "" {
+			return ""
+		}
+	}
+	return doc
+}

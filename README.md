@@ -176,8 +176,12 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   validation, quotas and scoped tokens.
 - A workload's ConfigMap and Secret references resolve against the objects
   already stored in its namespace.
-- Partial patches (`kubectl patch`, `kubectl scale`) return 415. Pods
-  themselves are read-only. There is no `watch`.
+- `kubectl edit`, `label`, `scale` and `patch` work through strategic
+  merge, JSON merge and JSON patch, plus the `/scale` subresource for
+  Deployments and StatefulSets.
+- In strategic merge, lists of objects are merged by `name` (or
+  `containerPort`, `mountPath`), and `$patch: delete` removes an item.
+- Pods themselves are read-only. There is no `watch`.
 
 ## From Kubernetes YAML
 

@@ -456,7 +456,11 @@ func kube_kind(group, res) (r) {
 }
 
 func kube_wres(name, kind, short) (r) {
-	return "{\"name\":\"" + name + "\",\"singularName\":\"" + to_lower(kind) + "\",\"namespaced\":true,\"kind\":\"" + kind + "\",\"verbs\":[\"create\",\"delete\",\"get\",\"list\",\"patch\",\"update\"],\"shortNames\":[\"" + short + "\"]}"
+	o := "{\"name\":\"" + name + "\",\"singularName\":\"" + to_lower(kind) + "\",\"namespaced\":true,\"kind\":\"" + kind + "\",\"verbs\":[\"create\",\"delete\",\"get\",\"list\",\"patch\",\"update\"],\"shortNames\":[\"" + short + "\"]}"
+	if name == "deployments" || name == "statefulsets" {
+		o = o + ",{\"name\":\"" + name + "/scale\",\"singularName\":\"\",\"namespaced\":true,\"group\":\"autoscaling\",\"version\":\"v1\",\"kind\":\"Scale\",\"verbs\":[\"get\",\"patch\",\"update\"]}"
+	}
+	return o
 }
 
 func kube_obj_file(res, ns, name) (r) {
@@ -479,30 +483,6 @@ func kube_meta_add(obj, field, value) (r) {
 		sep = ""
 	}
 	return substr(obj, 0, b+1) + "\"" + field + "\":" + json_quote(value) + sep + substr(obj, b+1, len(obj))
-}
-
-// the full object out of a client-side kubectl apply patch: kubectl puts it
-// in the last-applied annotation, a JSON string
-func kube_last_applied(body) (r) {
-	k := "\"kubectl.kubernetes.io/last-applied-configuration\""
-	i := index(body, k)
-	if i < 0 {
-		return ""
-	}
-	rest := substr(body, i+len(k), len(body))
-	q := index(rest, "\"")
-	if q < 0 {
-		return ""
-	}
-	b := bytes(rest)
-	e := q + 1
-	for e < len(b) && byte_at(b, e) != 34 {
-		if byte_at(b, e) == 92 {
-			e = e + 1
-		}
-		e = e + 1
-	}
-	return trim(json_unquote(substr(rest, q, e+1)))
 }
 
 func kube_sub(req, method, path, body) (r) {
@@ -632,14 +612,9 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 	}
 	obj := req.body
 	if req.method == "PATCH" {
-		ct := header(req, "Content-Type")
-		if contains(ct, "apply-patch") {
-			obj = req.body
-		} else {
-			obj = kube_last_applied(req.body)
-			if obj == "" {
-				return kube_status(415, "Unsupported Media Type", "colony takes whole objects: kubectl apply, kubectl apply --server-side or kubectl replace; not partial patches")
-			}
+		obj = kube_patched(req, f)
+		if index(obj, "!") == 0 {
+			return kube_status(parse_int(substr(obj, 1, 4)), substr(obj, 5, index(obj, "|")), substr(obj, index(obj, "|")+1, len(obj)))
 		}
 	}
 	if !json_valid(obj) || json_field(obj, ".kind") != kind {
@@ -685,6 +660,78 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 	return ok_json(obj)
 }
 
+// the object after a PATCH; "!CODE Reason|message" on failure
+func kube_patched(req, f) (r) {
+	ct := header(req, "Content-Type")
+	if contains(ct, "apply-patch") {
+		return req.body
+	}
+	if file_size(f) <= 0 {
+		return "!404 Not Found|not found"
+	}
+	cur := read_file(f)
+	if !json_valid(req.body) {
+		return "!400 Bad Request|the patch is not valid JSON"
+	}
+	out := ""
+	if contains(ct, "json-patch") {
+		out = json_patch(cur, req.body)
+		if out == "" {
+			return "!422 Unprocessable Entity|a JSON-patch operation failed (path missing, or test false)"
+		}
+	} else if contains(ct, "merge-patch") {
+		out = jp_merge(cur, req.body, contains(ct, "strategic"))
+	} else {
+		return "!415 Unsupported Media Type|patch types: strategic-merge, merge, json-patch, apply"
+	}
+	if !json_valid(out) {
+		return "!422 Unprocessable Entity|the patched object is not valid JSON"
+	}
+	return out
+}
+
+// /scale: an autoscaling/v1 Scale over spec.replicas
+func kube_scale(group, res, ns, name, req, scoped) (r) {
+	f := kube_obj_file(res, ns, name)
+	if scoped != "" && ns != scoped {
+		return kube_status(403, "Forbidden", "this token sees only namespace "+scoped)
+	}
+	if res != "deployments" && res != "statefulsets" || file_size(f) <= 0 {
+		return kube_status(404, "Not Found", res+" \""+name+"\" not found")
+	}
+	cur := read_file(f)
+	rep := json_field(cur, ".spec.replicas")
+	if rep == "" {
+		rep = "1"
+	}
+	sc := "{\"kind\":\"Scale\",\"apiVersion\":\"autoscaling/v1\",\"metadata\":{\"name\":" + json_quote(name) + ",\"namespace\":" + json_quote(ns) + "},\"spec\":{\"replicas\":" + rep + "},\"status\":{\"replicas\":" + rep + "}}"
+	if req.method == "GET" {
+		return ok_json(sc)
+	}
+	nsc := req.body
+	if req.method == "PATCH" {
+		ct := header(req, "Content-Type")
+		if contains(ct, "json-patch") {
+			nsc = json_patch(sc, req.body)
+		} else {
+			nsc = jp_merge(sc, req.body, false)
+		}
+	} else if req.method != "PUT" {
+		return kube_status(405, "Method Not Allowed", "scale: get, update, patch")
+	}
+	n := parse_int(json_field(nsc, ".spec.replicas"))
+	if nsc == "" || json_field(nsc, ".spec.replicas") != str(n) || n < 0 {
+		return kube_status(422, "Unprocessable Entity", "spec.replicas must be a whole number >= 0")
+	}
+	obj := jp_merge(cur, "{\"spec\":{\"replicas\":"+str(n)+"}}", false)
+	bad := kube_apply(req, obj, false)
+	if bad.status != "" {
+		return bad
+	}
+	durable_write(f, obj)
+	return ok_json(replace(sc, "\"replicas\":"+rep, "\"replicas\":"+str(n)))
+}
+
 // route a write-capable path; status "" when it is not one
 func kube_write_route(req, scoped, pth) (r) {
 	group := ""
@@ -701,6 +748,9 @@ func kube_write_route(req, scoped, pth) (r) {
 		return response("", "", "")
 	}
 	parts := split(rest, "/")
+	if parts[0] == "namespaces" && len(parts) == 5 && parts[4] == "scale" && kube_kind(group, parts[2]) != "" && valid_name(parts[1]) && valid_name(parts[3]) {
+		return kube_scale(group, parts[2], parts[1], parts[3], req, scoped)
+	}
 	if parts[0] == "namespaces" && len(parts) >= 3 && len(parts) <= 4 && kube_kind(group, parts[2]) != "" {
 		return kube_objects(group, parts[2], parts[1], req, scoped, rest)
 	}

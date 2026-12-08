@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- kubectl `edit`, `label`, `scale` and `patch`: strategic merge, JSON
+  merge and JSON patch on stored objects, and the `/scale` subresource.
 - kubectl writes: `create`, `apply` (client-side and `--server-side`),
   `replace` and `delete` for Deployments, StatefulSets, DaemonSets, Jobs,
   CronJobs, ConfigMaps and Secrets. `apply -f` and `convert -f` also take

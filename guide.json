@@ -47,7 +47,7 @@
     "ha": "COLONY_SERVER may list several servers; CLI and nodes use the first primary. Epochs fence a returning old primary. Promotion is by timeout, not quorum: a split can lose up to 500 ms of writes on the old primary",
     "limits": "cpu and mem are enforced: cgroups where delegated, else the agent every 100 ms pauses a tree past its cpu budget and kills one past mem (reason OOMKilled; not for spore VMs)",
     "ingress_tls": "agent/node --ingress-tls-port N --ingress-cert PEM --ingress-key PEM: HTTPS terminated on the node, routed like the plain ingress; the app gets X-Forwarded-Proto: https and the client address (passed in a header signed by a node secret; client copies dropped). One cert per node, no SNI/ACME",
-    "kube_api_writes": "POST/PUT/PATCH(apply or last-applied)/DELETE on /apis/apps/v1 (deployments, statefulsets, daemonsets), /apis/batch/v1 (jobs, cronjobs), /api/v1 (configmaps, secrets): kubectl create/apply/apply --server-side/replace/delete. Stored as sent (server/kobj), converted like apply -f, applied through colony's own handlers. Partial patches 415"
+    "kube_api_writes": "POST/PUT/PATCH(apply or last-applied)/DELETE on /apis/apps/v1 (deployments, statefulsets, daemonsets), /apis/batch/v1 (jobs, cronjobs), /api/v1 (configmaps, secrets): kubectl create/apply/apply --server-side/replace/delete. Stored as sent (server/kobj), converted like apply -f, applied through colony's own handlers. PATCH: strategic merge (lists keyed by name/containerPort/mountPath, $patch: delete), merge patch, JSON patch; /scale subresource for deployments and statefulsets"
   },
   "commands": {
     "apply -f FILE": "declare or update a pod",

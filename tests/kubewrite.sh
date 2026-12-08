@@ -44,8 +44,24 @@ dep 1 '' > $T/d1.json
 o=$(req PATCH "/apis/apps/v1/namespaces/default/deployments/web?fieldManager=kubectl" $T/d1.json application/apply-patch+yaml); [ "$(code "$o")" = 200 ] && waitfor '[ "$($C get | grep -o "\"pod\":\"web\"" | wc -l)" -eq 1 ]' && ok "server-side apply: 1 replica" || ko "ssa: $o $($C get)"
 dep 2 '' > $T/d2.json
 [ "$(code "$(req PUT /apis/apps/v1/namespaces/default/deployments/web $T/d2.json)")" = 200 ] && waitfor '[ "$($C get | grep -o "\"pod\":\"web\"" | wc -l)" -eq 2 ]' && ok "replace (PUT): 2 replicas" || ko "put"
-printf '{"spec":{"replicas":5}}' > $T/p.json
-[ "$(code "$(req PATCH /apis/apps/v1/namespaces/default/deployments/web $T/p.json application/merge-patch+json)")" = 415 ] && ok "a partial patch: 415" || ko "415"
+n() { $C get | grep -o '"pod":"web"' | wc -l; }
+G() { req GET /apis/apps/v1/namespaces/default/deployments/web | sed 's/ [0-9]*$//'; }
+# kubectl label: a strategic merge on metadata
+printf '{"metadata":{"labels":{"tier":"front"}}}' > $T/p.json
+[ "$(code "$(req PATCH /apis/apps/v1/namespaces/default/deployments/web $T/p.json application/strategic-merge-patch+json)")" = 200 ] && [ "$(G | j 'd["metadata"]["labels"]["tier"]+" "+str(d["spec"]["replicas"])')" = "front 2" ] && ok "kubectl label (strategic merge): label added, the rest kept" || ko "label: $(G)"
+# kubectl edit: containers merged by name, $setElementOrder dropped, env item deleted
+printf '{"spec":{"template":{"spec":{"$setElementOrder/containers":[{"name":"web"}],"containers":[{"name":"web","image":"y","env":[{"name":"LEVEL","$patch":"delete"}]}]}}}}' > $T/p.json
+[ "$(code "$(req PATCH /apis/apps/v1/namespaces/default/deployments/web $T/p.json application/strategic-merge-patch+json)")" = 200 ] && [ "$(G | j '(lambda c: c["image"]+" "+c["command"][0]+" "+str(len(c.get("env",[]))))(d["spec"]["template"]["spec"]["containers"][0])')" = "y sh 0" ] && ! G | grep -q '\$setElementOrder' && ok "kubectl edit (strategic merge): container merged by name, env item deleted" || ko "edit: $(G)"
+# kubectl scale: the scale subresource
+printf '{"spec":{"replicas":4}}' > $T/p.json
+o=$(req PATCH /apis/apps/v1/namespaces/default/deployments/web/scale $T/p.json application/merge-patch+json); [ "$(code "$o")" = 200 ] && echo "$o" | grep -q '"kind":"Scale"' && waitfor '[ "$(n)" -eq 4 ]' && [ "$(req GET /apis/apps/v1/namespaces/default/deployments/web/scale | sed 's/ [0-9]*$//' | j 'd["spec"]["replicas"]')" = 4 ] && ok "kubectl scale (Scale subresource): 4 replicas" || ko "scale: $o $(n)"
+# JSON merge patch replaces lists; JSON patch
+printf '[{"op":"test","path":"/spec/replicas","value":4},{"op":"replace","path":"/spec/replicas","value":2},{"op":"add","path":"/metadata/labels/x","value":"1"}]' > $T/p.json
+[ "$(code "$(req PATCH /apis/apps/v1/namespaces/default/deployments/web $T/p.json application/json-patch+json)")" = 200 ] && waitfor '[ "$(n)" -eq 2 ]' && [ "$(G | j 'd["metadata"]["labels"]["x"]')" = 1 ] && ok "JSON patch (test, replace, add)" || ko "json-patch: $(G)"
+printf '[{"op":"replace","path":"/spec/nope/x","value":1}]' > $T/p.json
+[ "$(code "$(req PATCH /apis/apps/v1/namespaces/default/deployments/web $T/p.json application/json-patch+json)")" = 422 ] && [ "$(n)" -eq 2 ] && ok "a failing JSON patch: 422, nothing changed" || ko "jp fail"
+printf '{"spec":{"replicas":-1}}' > $T/p.json
+[ "$(code "$(req PATCH /apis/apps/v1/namespaces/default/deployments/web/scale $T/p.json application/merge-patch+json)")" = 422 ] && ok "a negative scale: 422" || ko "neg scale"
 printf '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"bad"},"spec":{"template":{"spec":{"containers":[{"name":"c","image":"x","resources":{"limits":{"memory":"lots"}}}]}}}}' > $T/bad.json
 o=$(req POST /apis/apps/v1/namespaces/default/deployments $T/bad.json); [ "$(code "$o")" = 422 ] || [ "$(code "$o")" = 400 ] && [ ! -e $T/s/server/kobj/deployments.default.bad.json ] && ! $C get | grep -q '"pod":"bad"' && ok "a bad spec is refused ($(code "$o")) and nothing is written" || ko "bad: $o"
 o=$(req DELETE /apis/apps/v1/namespaces/default/deployments/web); [ "$(code "$o")" = 200 ] && waitfor '! $C get | grep -q "\"pod\":\"web\""' && [ "$(code "$(req GET /apis/apps/v1/namespaces/default/deployments/web)")" = 404 ] && ok "delete removes the pods; get is then 404" || ko "delete: $o"
