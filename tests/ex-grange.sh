@@ -35,5 +35,5 @@ for id in $(cat $T/acked); do curl -sf -m 2 "$U/get?id=$id" -H "$H" | grep -q "\
 [ $miss -eq 0 ] && ok "all $A acknowledged writes survived the crash" || ko "$miss of $A acked writes lost"
 c=$(curl -s -m 2 "$U/count" -H "$H" | sed -n 's/.*"count":\([0-9]*\).*/\1/p')
 [ "${c:-0}" -ge "$A" ] && [ "${c:-0}" -le 400 ] && ok "count $c is between acked ($A) and attempted (400)" || ko "count $c, acked $A"
-grep -q "$TK" $T/logs/grange-0.log && echo "note grange prints its token in its startup log line (secret ends up in the instance log)"
+grep -q "$TK" $T/logs/grange-0.log && echo "note this grange prints its token in its startup log line (fixed after grange 0.13.3)" || ok "token not in the instance log"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; tail -3 $T/agent.err; tail -5 $T/logs/grange-0.log; exit 1; }
