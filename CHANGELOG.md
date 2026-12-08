@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.3.0 (2026-12-08)
 
 - Example: machin-vault as a scheduled job backing up grange's volume
   (`examples/vault-backup.json`, `tests/ex-vault.sh`): shared read-only
