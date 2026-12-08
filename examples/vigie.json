@@ -1,0 +1,1 @@
+{"name":"vigie","cmd":["sh","-c","exec /vigie/vigie serve --port $PORT --db /data/vigie.db"],"binds":["/srv/vigie/bin:/vigie:ro"],"volumes":["vdata:/data"],"secrets":["VIGIE_ADMIN_TOKEN=vigie-admin"],"env":["VIGIE_NO_UPDATE_CHECK=1","VIGIE_TRUST_PROXY=1"],"net":"host","expose":8090,"mem":"256M","ready":["sh","-c","curl -sf -m 1 http://127.0.0.1:$PORT/_health"]}

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Example: vigie as a colony service (`examples/vigie.json`,
+  `tests/ex-vigie.sh`): secret, volume, 300-event parallel burst. Documents a
+  limit it measured: behind colony's TCP service proxy every client is
+  127.0.0.1; a front HTTP proxy with X-Forwarded-For is needed for
+  client-IP-aware apps.
+
 ## v1.2.1 (2026-12-08)
 
 - Example: grange as a colony service with a crash test (`examples/grange.json`,

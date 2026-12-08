@@ -141,6 +141,23 @@ than the acknowledged writes: a write was committed but its reply was lost in
 the kill. Known issue: grange prints its token in its startup log line, so the
 secret ends up in the instance log (`colony logs`).
 
+## Example: vigie (analytics), and the client address
+
+[vigie](https://github.com/javimosch/vigie) as a colony service
+([examples/vigie.json](examples/vigie.json)): the admin token is a colony
+secret and the SQLite database lives in a volume. `tests/ex-vigie.sh` sends a
+burst of 300 events from 8 parallel clients through the service port and none
+are lost. The data is still there after a rolling update.
+
+**Limit: colony's service proxy is plain TCP, so the app sees every client as
+127.0.0.1.** In the test, three visitors from three different source addresses
+counted as **one** visitor. Any app that uses the client IP (visitor counts,
+rate limits, geo, audit logs) needs a front HTTP proxy (Traefik, Caddy, nginx)
+that sets `X-Forwarded-For`, and the app must trust it. For vigie that means
+`VIGIE_TRUST_PROXY=1`, which the example sets; with it the same three visitors
+count as three. Without a front proxy, leave `VIGIE_TRUST_PROXY` unset, or any
+client can forge its address.
+
 ## Feedback, update, install (M18)
 
 ```sh

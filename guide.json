@@ -99,7 +99,8 @@
     "remote logs need the server to reach each node at --addr:--api-port (default 7471)",
     "with a private CA, set SSL_CERT_FILE=ca.pem on every client and node; an untrusted certificate is exit 100",
     "bind and volume targets must be one top-level directory (/data, not /var/lib/x): cell cannot mount nested paths",
-    "a volume pins its pod to one node: if that node is gone for good, copy the data by hand or `colony volume release NAME`"
+    "a volume pins its pod to one node: if that node is gone for good, copy the data by hand or `colony volume release NAME`",
+    "the service proxy is plain TCP: apps see clients as 127.0.0.1; put an HTTP proxy that sets X-Forwarded-For in front of client-IP-aware apps"
   ],
   "see_also": [
     "https://javimosch.github.io/colony/",
