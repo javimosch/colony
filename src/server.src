@@ -420,6 +420,9 @@ func handle(req) (r) {
 	if req.method == "GET" && req.path == "/v1/ha" {
 		return ok_json(ha_json())
 	}
+	if req.method == "GET" && path_of(req.path) == "/v1/snapshots" {
+		return ok_json(snapshots_json(query(req, "volume")))
+	}
 	if req.method == "GET" && req.path == "/v1/replica" {
 		if !authed(req) {
 			return jerr("401 Unauthorized", "the cluster token is needed")
@@ -505,6 +508,11 @@ func handle(req) (r) {
 			return ok_json(out + "]")
 		}
 		vn := param(path_of(req.path), "/v1/volumes/")
+		for _, sop := range []string{"snapshot", "restore", "snapshot-delete"} {
+			if req.method == "POST" && has_suffix_s(vn, "/"+sop) {
+				return snap_queue(substr(vn, 0, len(vn)-len(sop)-1), sop, req)
+			}
+		}
 		if req.method == "POST" && has_suffix_s(vn, "/delete") {
 			vn = substr(vn, 0, len(vn)-7)
 			holder := trim(read_file(sdir() + "/volumes/" + vn))
@@ -795,6 +803,24 @@ func handle(req) (r) {
 				emit_event(sdir(), "Normal", "VolumeMoved", mvn, "now on "+n.name+"; the copy on "+mvs[0]+" is removed")
 			}
 		}
+		// snapshot operations this node finished
+		for _, sd := range n.snapdone {
+			opf := split(sd, "!")[0]
+			if ha_name_ok(opf) && file_size(sdir()+"/vsnap/"+opf) >= 0 {
+				remove(sdir() + "/vsnap/" + opf)
+				if contains(sd, "!") {
+					emit_event(sdir(), "Warning", "SnapshotFailed", opf, substr(sd, index(sd, "!")+1, len(sd)))
+				} else {
+					emit_event(sdir(), "Normal", "SnapshotDone", opf, "on "+n.name)
+				}
+			}
+		}
+		sops := []string{}
+		for _, f := range sort(list_dir(sdir() + "/vsnap")) {
+			if trim(read_file(sdir()+"/vsnap/"+f)) == n.name {
+				sops = append(sops, f)
+			}
+		}
 		// delete orders for this node, dropped once it no longer reports the volume
 		dels := []string{}
 		for _, f := range list_dir(sdir() + "/vdelete") {
@@ -864,7 +890,7 @@ func handle(req) (r) {
 				pulls = append(pulls, VolPull{name: mvn, url: "http://" + fn.addr + ":" + str(fn.api_port) + "/v1/volumes/" + mvn, token: node_token_for(mvs[0])})
 			}
 		}
-		return ok_json("{\"secrets\":" + json(sec) + ",\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view(), sdir())) + ",\"pulls\":" + json(pulls) + ",\"deletes\":" + json(dels) + ",\"epoch\":" + str(ha_epoch()) + "}")
+		return ok_json("{\"secrets\":" + json(sec) + ",\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view(), sdir())) + ",\"pulls\":" + json(pulls) + ",\"deletes\":" + json(dels) + ",\"snapops\":" + json(sops) + ",\"epoch\":" + str(ha_epoch()) + "}")
 	}
 	return jerr("404 Not Found", "no such route")
 }
@@ -1447,4 +1473,63 @@ func follow_loop(url, promote_after) {
 
 func ha_follow() (r) {
 	return trim(read_file(sdir() + "/follow"))
+}
+
+// queue a snapshot operation for the node that holds the volume; the queue
+// file is "OP.VOL@SNAP" holding the node name
+func snap_queue(vol, sop, req) (r) {
+	holder := trim(read_file(sdir() + "/volumes/" + vol))
+	snap := query(req, "name")
+	if sop == "restore" {
+		snap = query(req, "from")
+	}
+	if !valid_name(vol) || holder == "" {
+		return jerr("404 Not Found", "no volume "+vol+" (bound on first use)")
+	}
+	if sop == "snapshot" && snap == "" {
+		snap = "s" + str(now_ms())
+	}
+	if !valid_name(snap) {
+		return jerr("400 Bad Request", "snapshot name must be [a-z0-9-]{1,48}")
+	}
+	if sop == "restore" {
+		us := vol_users(expand_on(load_pods_in(sdir()+"/pods"), daemon_nodes()), vol)
+		if len(us) > 0 {
+			return jerr("409 Conflict", "volume "+vol+" is used by "+join(us, ", ")+": delete or scale those pods to 0 first")
+		}
+	}
+	op := map_op(sop)
+	mkdir(sdir() + "/vsnap")
+	durable_write(sdir()+"/vsnap/"+op+"."+vol+"@"+snap, holder)
+	return ok_json("{\"ok\":true,\"queued\":" + json_quote(op) + ",\"volume\":" + json_quote(vol) + ",\"snapshot\":" + json_quote(snap) + ",\"node\":" + json_quote(holder) + "}")
+}
+
+func map_op(sop) (r) {
+	if sop == "snapshot" {
+		return "take"
+	}
+	if sop == "snapshot-delete" {
+		return "delete"
+	}
+	return sop
+}
+
+// snapshots reported by live nodes, then operations still queued
+func snapshots_json(vol) (r) {
+	out := "["
+	k := 0
+	for _, n := range load_nodes() {
+		for _, e := range n.snaps {
+			nm := substr(e, 0, index(e, "="))
+			vs := split(nm, "@")
+			if len(vs) == 2 && (vol == "" || vs[0] == vol) {
+				if k > 0 {
+					out = out + ","
+				}
+				out = out + "{\"volume\":" + json_quote(vs[0]) + ",\"snapshot\":" + json_quote(vs[1]) + ",\"node\":" + json_quote(n.name) + ",\"bytes\":" + substr(e, index(e, "=")+1, len(e)) + "}"
+				k = k + 1
+			}
+		}
+	}
+	return out + "]"
 }

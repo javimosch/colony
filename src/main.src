@@ -133,7 +133,7 @@ func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, api
 	started["ingress-port"] = ingressport
 	for {
 		arena {
-			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, cpu_capacity: cpucap, labels: labels, taints: taints, moved: list_dir(home() + "/run/moved"), vols: vol_sizes(), api_port: apiport, instances: local_status(name)})
+			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, cpu_capacity: cpucap, labels: labels, taints: taints, moved: list_dir(home() + "/run/moved"), vols: vol_sizes(), snaps: snap_list(), snapdone: snapdone_list(), api_port: apiport, instances: local_status(name)})
 			status, out, err := hb_post(hb)
 			if err == "" && status == 200 {
 				beat := parse(out, Beat{})
@@ -156,6 +156,21 @@ func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, api
 				for _, mv := range list_dir(home() + "/run/moved") {
 					if !has(inpull, mv) {
 						remove(home() + "/run/moved/" + mv)
+					}
+				}
+				// snapshot operations, one goroutine each; "done" is forgotten once
+				// the server stops sending the operation
+				insop := make(map[string]int)
+				for _, so := range beat.snapops {
+					insop[so] = 1
+					if ha_name_ok(so) && file_size(home()+"/run/snapbusy-"+so) < 0 && file_size(home()+"/run/snapdone/"+so) < 0 {
+						write_file(home()+"/run/snapbusy-"+so, str(now_ms()))
+						go snap_run(so, beat.assign)
+					}
+				}
+				for _, sd := range list_dir(home() + "/run/snapdone") {
+					if !has(insop, sd) {
+						remove(home() + "/run/snapdone/" + sd)
 					}
 				}
 				for _, dv := range beat.deletes {
@@ -216,6 +231,10 @@ func help_json() (r) {
 		"\"ha\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"quota delete\":{\"args\":[\"namespace\"],\"flags\":[],\"auth\":true}," +
 		"\"volume delete\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
+		"\"volume snapshot\":{\"args\":[\"name\"],\"flags\":[\"--name <snap>\"],\"auth\":true}," +
+		"\"volume snapshots\":{\"args\":[\"name?\"],\"flags\":[],\"auth\":true}," +
+		"\"volume restore\":{\"args\":[\"name\"],\"flags\":[\"--from <snap>\"],\"auth\":true}," +
+		"\"volume snapshot-delete\":{\"args\":[\"name\"],\"flags\":[\"--name <snap>\"],\"auth\":true}," +
 		"\"volume move\":{\"args\":[\"name\"],\"flags\":[\"--to <node>\"],\"auth\":true}," +
 		"\"token\":{\"args\":[\"create|revoke|list\",\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"export\":{\"args\":[],\"flags\":[\"--with-secrets\"],\"auth\":true}," +
@@ -640,7 +659,31 @@ func main() {
 			println(out + "]")
 		}
 	} else if c == "volume" {
-		if len(a) < 4 || (a[2] != "release" && a[2] != "delete" && a[2] != "move") || !valid_name(a[3]) {
+		if len(a) > 2 && a[2] == "snapshots" {
+			vq := ""
+			if len(a) > 3 && valid_name(a[3]) {
+				vq = a[3]
+			}
+			if remote {
+				println(api("GET", "/v1/snapshots?volume="+vq, ""))
+			} else {
+				out := "["
+				k := 0
+				for _, e := range snap_list() {
+					vs := split(substr(e, 0, index(e, "=")), "@")
+					if vq == "" || vs[0] == vq {
+						if k > 0 {
+							out = out + ","
+						}
+						out = out + "{\"volume\":" + json_quote(vs[0]) + ",\"snapshot\":" + json_quote(vs[1]) + ",\"node\":\"local\",\"bytes\":" + substr(e, index(e, "=")+1, len(e)) + "}"
+						k = k + 1
+					}
+				}
+				println(out + "]")
+			}
+			exit(0)
+		}
+		if len(a) < 4 || (a[2] != "release" && a[2] != "delete" && a[2] != "move" && a[2] != "snapshot" && a[2] != "restore" && a[2] != "snapshot-delete") || !valid_name(a[3]) {
 			die(80, "invalid_arguments", "volume release NAME | volume delete NAME | volume move NAME --to NODE", "colony volume move media --to n2")
 		}
 		if a[2] == "delete" {
@@ -656,6 +699,44 @@ func main() {
 				die(92, "not_found", "no volume "+a[3], "colony volumes")
 			}
 			println("{\"ok\":true,\"deleted\":" + json_quote(a[3]) + "}")
+			exit(0)
+		}
+		if a[2] == "snapshot" || a[2] == "restore" || a[2] == "snapshot-delete" {
+			sn := flag(a, "--name", "")
+			if a[2] == "restore" {
+				sn = flag(a, "--from", "")
+			}
+			if a[2] == "snapshot" && sn == "" {
+				sn = "s" + str(now_ms())
+			}
+			if !valid_name(sn) {
+				die(80, "invalid_arguments", "volume snapshot NAME [--name S] | volume restore NAME --from S | volume snapshot-delete NAME --name S", "colony volume snapshot data --name before-upgrade")
+			}
+			if remote {
+				q := "?name=" + sn
+				if a[2] == "restore" {
+					q = "?from=" + sn
+				}
+				println(api("POST", "/v1/volumes/"+a[3]+"/"+a[2]+q, ""))
+				exit(0)
+			}
+			want := expand(load_pods_in(home() + "/pods"))
+			why := ""
+			if a[2] == "snapshot" {
+				why = snap_take(a[3], sn, vol_users(want, a[3]))
+			} else if a[2] == "restore" {
+				us := vol_users(want, a[3])
+				if len(us) > 0 {
+					die(100, "in_use", "volume "+a[3]+" is used by "+join(us, ", "), "colony delete POD first")
+				}
+				why = snap_restore(a[3], sn)
+			} else if !snap_delete(a[3], sn) {
+				why = "no snapshot " + a[3] + "@" + sn
+			}
+			if why != "" {
+				die(92, "snapshot_failed", why, "colony volume snapshots")
+			}
+			println("{\"ok\":true,\"" + a[2] + "\":" + json_quote(a[3]+"@"+sn) + "}")
 			exit(0)
 		}
 		if a[2] == "move" {
@@ -996,5 +1077,26 @@ func kv_delete(pre, route, name, remote) {
 		_, _, _ = http_try("DELETE", route+name, "")
 	} else {
 		remove(secret_path(pre + name))
+	}
+}
+
+// run a queued snapshot operation "OP.VOL@SNAP" and record its outcome
+func snap_run(opf, want) {
+	i := index(opf, ".")
+	why := snap_op(substr(opf, 0, i)+" "+substr(opf, i+1, len(opf)), want)
+	mkdir(home() + "/run/snapdone")
+	write_file(home()+"/run/snapdone/"+opf, why)
+	remove(home() + "/run/snapbusy-" + opf)
+}
+
+func snapdone_list() (r) {
+	r = []string{}
+	for _, f := range list_dir(home() + "/run/snapdone") {
+		w := trim(read_file(home() + "/run/snapdone/" + f))
+		if w == "" {
+			r = append(r, f)
+		} else {
+			r = append(r, f+"!"+w)
+		}
 	}
 }

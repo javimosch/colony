@@ -4,7 +4,7 @@
 # own ports, scratch dir and a 30 s cap.
 cd "$(dirname "$0")" && f=0
 mkdir -p /tmp/colony-tests/out
-L="convert volops namespaces rbac ha kapply limits volsize startup stateful daemon clusterip ingress cron scheduling net files local lifecycle cluster services images config jobs resources placement maint ready discovery events rlogs metrics security restore selfops volumes conformance"
+L="convert volops namespaces rbac ha kapply limits volsize snapshots startup stateful daemon clusterip ingress cron scheduling net files local lifecycle cluster services images config jobs resources placement maint ready discovery events rlogs metrics security restore selfops volumes conformance"
 H="spore spore-nginx oci oci-storage oci-private ex-esetres ex-bkn ex-grange ex-vigie ex-poche ex-sso ex-vault"
 S="$L $H"
 echo $L | tr ' ' '\n' | xargs -P 4 -I{} sh -c 'timeout 30 ./{}.sh > /tmp/colony-tests/out/{}.log 2>&1'

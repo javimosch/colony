@@ -84,6 +84,7 @@ type Beat struct {
 	secrets []Secret
 	pulls []VolPull
 	deletes []string
+	snapops []string
 }
 
 // a volume this node copies from another node (colony volume move)
@@ -113,6 +114,8 @@ type NodeStatus struct {
 	taints []string
 	moved []string
 	vols []string
+	snaps []string
+	snapdone []string
 	api_port int
 	instances []Inst
 }
@@ -514,7 +517,7 @@ func load_pods_in(dir) (r) {
 
 // desired instances of a pod set, in stable order
 func expand(pods) (r) {
-	return expand_on(pods, []NodeStatus{NodeStatus{name: "local", addr: "", at: 0, mem_capacity: 0, cpu_capacity: 0, labels: []string{}, taints: []string{}, moved: []string{}, vols: []string{}, api_port: 0, instances: []Inst{}}})
+	return expand_on(pods, []NodeStatus{NodeStatus{name: "local", addr: "", at: 0, mem_capacity: 0, cpu_capacity: 0, labels: []string{}, taints: []string{}, moved: []string{}, vols: []string{}, snaps: []string{}, snapdone: []string{}, api_port: 0, instances: []Inst{}}})
 }
 
 // kind daemon: one instance per given node that matches node_selector,
@@ -2604,4 +2607,136 @@ func vol_full(p, inst) (r) {
 		}
 	}
 	return ""
+}
+
+// ---- volume snapshots ----
+
+func snap_dir() (r) {
+	return home() + "/snapshots"
+}
+
+// "vol@snap=bytes" for every snapshot on this node
+func snap_list() (r) {
+	r = []string{}
+	for _, f := range sort(list_dir(snap_dir())) {
+		if (has_suffix(f, ".tar") || has_suffix(f, ".img")) && contains(f, "@") {
+			r = append(r, substr(f, 0, len(f)-4)+"="+str(file_size(snap_dir()+"/"+f)))
+		}
+	}
+}
+
+func snap_file(vol, snap) (r) {
+	if file_size(snap_dir()+"/"+vol+"@"+snap+".img") >= 0 {
+		return snap_dir() + "/" + vol + "@" + snap + ".img"
+	}
+	return snap_dir() + "/" + vol + "@" + snap + ".tar"
+}
+
+// pause (SIGSTOP) or resume the process trees of these instances
+func pause_insts(insts, sig) {
+	for _, i := range insts {
+		pid := read_int(runf(i, "pid"))
+		if alive(pid) {
+			system("kill -" + sig + " " + join(proc_tree(pid), " ") + " 2>/dev/null")
+		}
+	}
+}
+
+// take a point-in-time snapshot: users are paused while the volume is packed
+func snap_take(vol, snap, users) (r) {
+	if !valid_name(vol) || !valid_name(snap) {
+		return "bad name"
+	}
+	img := home() + "/volumes/" + vol + ".img"
+	d := home() + "/volumes/" + vol
+	if file_size(img) < 0 && !is_dir(d) {
+		return "no volume " + vol + " on this node"
+	}
+	mkdir(snap_dir())
+	system("chmod 700 " + shq(snap_dir()))
+	part := snap_dir() + "/." + vol + "@" + snap + ".part"
+	dst := snap_dir() + "/" + vol + "@" + snap + ".tar"
+	pause_insts(users, "STOP")
+	code := 0
+	if file_size(img) >= 0 {
+		dst = snap_dir() + "/" + vol + "@" + snap + ".img"
+		code = system("cp --sparse=always " + shq(img) + " " + shq(part))
+	} else {
+		code = system("tar -C " + shq(d) + " -cf " + shq(part) + " .")
+	}
+	pause_insts(users, "CONT")
+	if code != 0 {
+		remove(part)
+		return "packing failed"
+	}
+	_, sh, _ := exec("sha256sum " + shq(part))
+	write_file(dst+".sha256", substr(trim(sh), 0, 64))
+	system("mv -f " + shq(part) + " " + shq(dst))
+	return ""
+}
+
+// replace a volume with a snapshot (its users must be stopped)
+func snap_restore(vol, snap) (r) {
+	f := snap_file(vol, snap)
+	if !valid_name(vol) || !valid_name(snap) || file_size(f) < 0 {
+		return "no snapshot " + vol + "@" + snap + " on this node"
+	}
+	_, sh, _ := exec("sha256sum " + shq(f))
+	if substr(trim(sh), 0, 64) != trim(read_file(f+".sha256")) {
+		return "snapshot " + vol + "@" + snap + " fails its sha256 check"
+	}
+	mkdir(home() + "/volumes")
+	if has_suffix(f, ".img") {
+		tmp := home() + "/volumes/." + vol + ".img.new"
+		if system("cp --sparse=always "+shq(f)+" "+shq(tmp)) != 0 {
+			remove(tmp)
+			return "copy failed"
+		}
+		system("mv -f " + shq(tmp) + " " + shq(home()+"/volumes/"+vol+".img"))
+	} else {
+		nd := home() + "/volumes/" + vol + ".new"
+		clear_tree(nd)
+		mkdir(nd)
+		if system("tar -x -f "+shq(f)+" -C "+shq(nd)) != 0 {
+			clear_tree(nd)
+			return "unpack failed"
+		}
+		vol_delete_local(vol)
+		system("mv " + shq(nd) + " " + shq(home()+"/volumes/"+vol))
+	}
+	remove(home() + "/run/.volsizes.at")
+	return ""
+}
+
+func snap_delete(vol, snap) (r) {
+	f := snap_file(vol, snap)
+	if !valid_name(vol) || !valid_name(snap) || file_size(f) < 0 {
+		return false
+	}
+	remove(f)
+	remove(f + ".sha256")
+	return true
+}
+
+// a queued operation from the server: "take|restore|delete vol@snap"
+func snap_op(op, want) (r) {
+	p := split(op, " ")
+	if len(p) != 2 || index(p[1], "@") <= 0 {
+		return "bad op"
+	}
+	vs := split(p[1], "@")
+	if p[0] == "take" {
+		return snap_take(vs[0], vs[1], vol_users(want, vs[0]))
+	}
+	if p[0] == "restore" {
+		if len(vol_users(want, vs[0])) > 0 {
+			return "in use"
+		}
+		return snap_restore(vs[0], vs[1])
+	}
+	if p[0] == "delete" {
+		snap_delete(vs[0], vs[1])
+		return ""
+	}
+	return "bad op"
 }

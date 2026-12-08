@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Volume snapshots: `colony volume snapshot|snapshots|restore|snapshot-delete`;
+  point in time (users paused while packed), sha256-checked restore, queued
+  to the holding node in a cluster.
 - Volume size limits: `volume_sizes: ["data=1G"]` (convert maps PVC
   storage); past it the instance is killed and held with `VolumeFull`.
 - A node whose `--api-port` cannot be bound exits (100) instead of

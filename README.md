@@ -345,6 +345,27 @@ The limit is checked, not a filesystem quota: a pod can overshoot it by
 about one second of writes (17M for a 5M limit at 10 MB/s in
 `tests/volsize.sh`). An `oci` pod's disk size is `volume_mib`.
 
+**Snapshots:**
+
+```sh
+colony volume snapshot data --name before-upgrade
+colony volume snapshots [data]
+colony volume restore data --from before-upgrade   # the volume's pods must be gone
+colony volume snapshot-delete data --name before-upgrade
+```
+
+- A snapshot is taken on the node that holds the volume: a tar of a
+  directory volume, or a sparse copy of an `oci` disk, with its sha256.
+- The instances using the volume are paused (SIGSTOP) while it is packed and
+  resumed afterwards, so the copy is one point in time. `tests/snapshots.sh`
+  checks that a live counter is never torn.
+- Restore checks the sha256 and swaps the volume in. It is refused while any
+  pod uses the volume.
+- In a cluster the server queues the operation for the holding node and
+  emits `SnapshotDone` or `SnapshotFailed`.
+- Snapshots stay on that node: they do not follow `volume move`, and they are
+  not off-node backups.
+
 **Sub-directories and scratch space:**
 - `"volumes":["data/conf/app:/conf"]` mounts one sub-directory of a volume
   (like `subPath`). It is not available for `oci` disk volumes.
