@@ -379,3 +379,26 @@ func json_patch(doc, ops) (r) {
 	}
 	return doc
 }
+
+// compact form: objects and arrays rebuilt without whitespace, key order kept
+func jp_canon(v) (r) {
+	k := jp_kind(v)
+	if k == "o" {
+		ks, vs := jp_members(v)
+		out := []string{}
+		x := 0
+		for x < len(ks) {
+			out = append(out, json_quote(ks[x])+":"+jp_canon(vs[x]))
+			x = x + 1
+		}
+		return "{" + join(out, ",") + "}"
+	}
+	if k == "a" {
+		out := []string{}
+		for _, it := range jp_items(v) {
+			out = append(out, jp_canon(it))
+		}
+		return "[" + join(out, ",") + "]"
+	}
+	return trim(v)
+}

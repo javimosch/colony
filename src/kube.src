@@ -251,7 +251,7 @@ func kube_handle(req, scoped) (r) {
 		return ok_json("{\"kind\":\"APIGroupList\",\"apiVersion\":\"v1\",\"groups\":[{\"name\":\"apps\",\"versions\":[{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}},{\"name\":\"batch\",\"versions\":[{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}}]}")
 	}
 	if pth == "/apis/apps/v1" {
-		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"apps/v1\",\"resources\":[" + kube_wres("deployments", "Deployment", "deploy") + "," + kube_wres("statefulsets", "StatefulSet", "sts") + "," + kube_wres("daemonsets", "DaemonSet", "ds") + "]}")
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"apps/v1\",\"resources\":[" + kube_wres("deployments", "Deployment", "deploy") + "," + kube_wres("statefulsets", "StatefulSet", "sts") + "," + kube_wres("daemonsets", "DaemonSet", "ds") + "," + kube_res("replicasets", "ReplicaSet", "rs", true) + "]}")
 	}
 	if pth == "/apis/batch/v1" {
 		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"batch/v1\",\"resources\":[" + kube_wres("jobs", "Job", "job") + "," + kube_wres("cronjobs", "CronJob", "cj") + "]}")
@@ -686,6 +686,9 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 			return bad
 		}
 		remove(f)
+		if res == "deployments" {
+			system("rm -rf -- " + shq(kube_hist_dir(ns, name)))
+		}
 		return ok_json("{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"metadata\":{},\"status\":\"Success\",\"details\":{\"name\":" + json_quote(name) + ",\"kind\":\"" + res + "\"}}")
 	}
 	obj := req.body
@@ -731,6 +734,9 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 		gen = parse_int(json_field(read_file(f), ".metadata.generation")) + 1
 	}
 	obj = jp_merge(obj, "{\"status\":null,\"metadata\":{\"generation\":"+str(gen)+"}}", false)
+	if res == "deployments" {
+		obj = kube_revision(ns, name, obj)
+	}
 	bad := kube_apply(req, obj, false)
 	if bad.status != "" {
 		return bad
@@ -831,6 +837,16 @@ func kube_write_route(req, scoped, pth) (r) {
 		return response("", "", "")
 	}
 	parts := split(rest, "/")
+	if group == "apps" && req.method == "GET" && (len(parts) == 1 && parts[0] == "replicasets" || len(parts) == 3 && parts[0] == "namespaces" && parts[2] == "replicasets") {
+		ns := ""
+		if len(parts) == 3 {
+			ns = parts[1]
+		}
+		if scoped != "" && ns != "" && ns != scoped {
+			return kube_status(403, "Forbidden", "this token sees only namespace "+scoped)
+		}
+		return ok_json("{\"kind\":\"ReplicaSetList\",\"apiVersion\":\"apps/v1\",\"metadata\":{\"resourceVersion\":\"" + str(now_ms()) + "\"},\"items\":[" + join(kube_replicasets(ns, scoped), ",") + "]}")
+	}
 	if parts[0] == "namespaces" && len(parts) == 5 && parts[4] == "scale" && kube_kind(group, parts[2]) != "" && valid_name(parts[1]) && valid_name(parts[3]) {
 		return kube_scale(group, parts[2], parts[1], parts[3], req, scoped)
 	}
@@ -1197,4 +1213,88 @@ func kube_fsel_name(req) (r) {
 		return replace(substr(f, 14, len(f)), "=", "")
 	}
 	return ""
+}
+
+// ---- Deployment revisions as ReplicaSets (kubectl rollout history / undo) ----
+// sdir/khist/NS.NAME/REV.HASH.json holds each distinct pod template; a
+// template seen before moves to the new revision, as in Kubernetes.
+
+func kube_hist_dir(ns, name) (r) {
+	return sdir() + "/khist/" + ns + "." + name
+}
+
+func kube_revision(ns, name, obj) (r) {
+	tv, e := json_get(obj, ".spec.template")
+	if e != "" {
+		return obj
+	}
+	tmpl := jp_canon(tv)
+	h := str(crc32(bytes(tmpl)))
+	d := kube_hist_dir(ns, name)
+	mkdir(sdir() + "/khist")
+	mkdir(d)
+	top := 0
+	have := ""
+	for _, f := range list_dir(d) {
+		p := split(f, ".")
+		if len(p) == 3 {
+			rv := parse_int(p[0])
+			if rv > top {
+				top = rv
+			}
+			if p[1] == h {
+				have = f
+			}
+		}
+	}
+	rev := top
+	if have == "" || parse_int(split(have, ".")[0]) != top {
+		rev = top + 1
+		if have != "" {
+			remove(d + "/" + have)
+		}
+		write_file(d+"/"+str(rev)+"."+h+".json", tmpl)
+	}
+	return jp_merge(obj, "{\"metadata\":{\"annotations\":{\"deployment.kubernetes.io/revision\":\""+str(rev)+"\"}}}", false)
+}
+
+func kube_replicasets(ns, scoped) (r) {
+	r = []string{}
+	for _, f := range sort(list_dir(sdir() + "/kobj")) {
+		if !has_prefix(f, "deployments.") {
+			continue
+		}
+		dep := read_file(sdir() + "/kobj/" + f)
+		dns := json_field(dep, ".metadata.namespace")
+		if dns == "" {
+			dns = "default"
+		}
+		if ns != "" && dns != ns || scoped != "" && dns != scoped {
+			continue
+		}
+		name := json_field(dep, ".metadata.name")
+		cur := json_unquote(jp_get(jp_get(jp_get(dep, "metadata"), "annotations"), "deployment.kubernetes.io/revision"))
+		want := json_field(dep, ".spec.replicas")
+		if want == "" {
+			want = "1"
+		}
+		for _, h := range list_dir(kube_hist_dir(dns, name)) {
+			p := split(h, ".")
+			if len(p) != 3 {
+				continue
+			}
+			tmpl := read_file(kube_hist_dir(dns, name) + "/" + h)
+			n := "0"
+			if p[0] == cur {
+				n = want
+			}
+			labels := "{}"
+			lv, le := json_get(tmpl, ".metadata.labels")
+			if le == "" {
+				labels = lv
+			}
+			labels = jp_merge(labels, "{\"pod-template-hash\":\""+p[1]+"\"}", false)
+			r = append(r, "{\"kind\":\"ReplicaSet\",\"apiVersion\":\"apps/v1\",\"metadata\":{\"name\":"+json_quote(name+"-"+p[1])+",\"namespace\":"+json_quote(dns)+",\"uid\":"+json_quote(dns+".rs."+name+"-"+p[1])+",\"labels\":"+labels+",\"annotations\":{\"deployment.kubernetes.io/revision\":\""+p[0]+"\"},\"ownerReferences\":[{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":"+json_quote(name)+",\"uid\":"+json_quote(dns+".deployments."+name)+",\"controller\":true,\"blockOwnerDeletion\":true}]},\"spec\":{\"replicas\":"+n+",\"selector\":{\"matchLabels\":"+labels+"},\"template\":"+tmpl+"},\"status\":{\"replicas\":"+n+"}}")
+		}
+	}
 }

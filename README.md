@@ -190,6 +190,9 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   the running instances (ready, updated, available), and a
   `metadata.generation` that every write bumps. This feeds
   `kubectl rollout status` and the READY / UP-TO-DATE columns.
+- `kubectl rollout history` and `rollout undo` work. Each distinct pod
+  template of a Deployment is a revision, served as a ReplicaSet with an
+  owner reference and a revision annotation.
 - Pods themselves are read-only. `exec` and `port-forward` are not
   available yet.
 - Checked with kubectl v1.37.3 (`tests/kubectl.sh`, which skips when

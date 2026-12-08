@@ -70,6 +70,24 @@ printf '{"spec":{"replicas":-1}}' > $T/p.json
 [ "$(code "$(req PATCH /apis/apps/v1/namespaces/default/deployments/web/scale $T/p.json application/merge-patch+json)")" = 422 ] && ok "a negative scale: 422" || ko "neg scale"
 printf '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{"name":"bad"},"spec":{"template":{"spec":{"containers":[{"name":"c","image":"x","resources":{"limits":{"memory":"lots"}}}]}}}}' > $T/bad.json
 o=$(req POST /apis/apps/v1/namespaces/default/deployments $T/bad.json); [ "$(code "$o")" = 422 ] || [ "$(code "$o")" = 400 ] && [ ! -e $T/s/server/kobj/deployments.default.bad.json ] && ! $C get | grep -q '"pod":"bad"' && ok "a bad spec is refused ($(code "$o")) and nothing is written" || ko "bad: $o"
+# rollout history and undo: revisions as ReplicaSets; kubectl rolls back with
+# a JSON patch of the old ReplicaSet's template (without pod-template-hash)
+rs() { req GET /apis/apps/v1/namespaces/default/replicasets | sed 's/ [0-9]*$//'; }
+rev() { G | j 'd["metadata"]["annotations"]["deployment.kubernetes.io/revision"]'; }
+cmd0() { G | j 'd["spec"]["template"]["spec"]["containers"][0]["command"][2]'; }
+r1=$(rev); c1=$(cmd0)
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["spec"]["template"]["spec"]["containers"][0]["command"][2]="echo v2; exec sleep 60"; json.dump(d,open(sys.argv[2],"w"))' $T/d2.json $T/v2.json
+req PUT /apis/apps/v1/namespaces/default/deployments/web $T/v2.json >/dev/null
+r2=$(rev)
+[ "$r2" = $((r1+1)) ] && [ "$(rs | j 'str(sorted((r["metadata"]["annotations"]["deployment.kubernetes.io/revision"], r["spec"]["replicas"]) for r in d["items"])[-2:])')" = "[('$r1', 0), ('$r2', 2)]" ] && rs | j 'd["items"][0]["metadata"]["ownerReferences"][0]["uid"]' | grep -qx default.deployments.web && ok "a template change is a new revision; ReplicaSets carry revision, owner and replicas" || ko "history: r1=$r1 r2=$r2 $(rs | head -c 300)"
+rs > $T/rs.json; nrs=$(rs | j 'len(d["items"])')
+python3 -c '
+import json, sys
+rs = json.load(open(sys.argv[1]))
+old = [r for r in rs["items"] if r["metadata"]["annotations"]["deployment.kubernetes.io/revision"] == sys.argv[2]][0]
+tm = old["spec"]["template"]; tm["metadata"]["labels"].pop("pod-template-hash", None)
+json.dump([{"op": "replace", "path": "/spec/template", "value": tm}], open(sys.argv[3], "w"))' $T/rs.json $r1 $T/undo.json
+[ "$(code "$(req PATCH /apis/apps/v1/namespaces/default/deployments/web $T/undo.json application/json-patch+json)")" = 200 ] && [ "$(cmd0)" = "$c1" ] && [ "$(rev)" = $((r2+1)) ] && [ "$(rs | j 'len(d["items"])')" = "$nrs" ] && waitfor 'grep -q "level=" $T/n1/logs/web-0.log && [ "$(st | cut -d" " -f3)" = 2 ]' && ok "rollout undo: the old template comes back as revision $((r2+1)), its ReplicaSet moved (still $nrs)" || ko "undo: rev=$(rev) cmd=$(cmd0) rs=$(rs | j 'len(d["items"])')"
 o=$(req DELETE /apis/apps/v1/namespaces/default/deployments/web); [ "$(code "$o")" = 200 ] && waitfor '! $C get | grep -q "\"pod\":\"web\""' && [ "$(code "$(req GET /apis/apps/v1/namespaces/default/deployments/web)")" = 404 ] && ok "delete removes the pods; get is then 404" || ko "delete: $o"
 [ "$(code "$(req DELETE /api/v1/namespaces/default/configmaps/cfg)")" = 200 ] && ! $C config list | grep -q cfg-level && ok "delete ConfigMap removes its config" || ko "cm delete: $($C config list)"
 V=$($C access create ta --namespace team-a --role edit | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')

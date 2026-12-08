@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `kubectl rollout history` and `rollout undo`: Deployment revisions as
+  ReplicaSets.
 - Fix: `cordon` moved a node's running instances away, like a drain. A
   cordoned node now keeps what it runs and only gets nothing new. The
   scheduler's move also raced `drain`, which could then report fewer
