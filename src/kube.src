@@ -675,6 +675,15 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 		if file_size(f) <= 0 {
 			return kube_status(404, "Not Found", res+" \""+name+"\" not found")
 		}
+		if kube_wants_table(req) && (res == "deployments" || res == "statefulsets") {
+			o := kube_with_status(res, read_file(f))
+			want := json_field(o, ".spec.replicas")
+			if want == "" {
+				want = "1"
+			}
+			ts := json_field(o, ".metadata.creationTimestamp")
+			return kube_table([]string{kube_col("Name", "string"), kube_col("Ready", "string"), kube_col("Up-to-date", "integer"), kube_col("Available", "integer"), kube_col("Age", "string")}, []string{kube_row([]string{json_quote(name), json_quote(json_field(o, ".status.readyReplicas") + "/" + want), json_field(o, ".status.updatedReplicas"), json_field(o, ".status.availableReplicas"), json_quote(kube_age(ts))}, name, ns, ts)})
+		}
 		return ok_json(kube_with_status(res, read_file(f)))
 	}
 	if req.method == "DELETE" {
@@ -999,6 +1008,21 @@ func kube_watch(req, group, res, ns) (r) {
 	}
 	// a resourceVersion from a list just made: the client has the state already
 	quiet := query(req, "resourceVersion") != "" && query(req, "resourceVersion") != "0"
+	// watch-list (kubectl 1.37 informers): all current objects, then a bookmark
+	initial := query(req, "sendInitialEvents") == "true"
+	if initial {
+		quiet = false
+	}
+	bkind := "Pod"
+	bver := "v1"
+	if res == "nodes" {
+		bkind = "Node"
+	} else if res != "pods" {
+		bkind = kube_kind(group, res)
+		if group != "" {
+			bver = group + "/v1"
+		}
+	}
 	return stream_response("200 OK", "application/json", func(conn) {
 		prev := make(map[string]string)
 		start := now_ms()
@@ -1031,6 +1055,9 @@ func kube_watch(req, group, res, ns) (r) {
 					}
 					out = out + "{\"type\":\"DELETED\",\"object\":" + gone + "}\n"
 				}
+			}
+			if first && initial {
+				out = out + "{\"type\":\"BOOKMARK\",\"object\":{\"kind\":\"" + bkind + "\",\"apiVersion\":\"" + bver + "\",\"metadata\":{\"resourceVersion\":\"" + str(now_ms()) + "\",\"annotations\":{\"k8s.io/initial-events-end\":\"true\"}}}}\n"
 			}
 			if out != "" && write_bytes(conn, bytes(out)) < 0 {
 				return

@@ -52,5 +52,17 @@ sed -i 's/replicas: 2/replicas: 1/' $T/app.yaml
 o=$(kubectl apply -f $T/app.yaml 2>&1); echo "$o" | grep -q "deployment.apps/web configured" && waitfor '[ "$(n)" -eq 1 ]' && ok "kubectl apply again: configured, 1 replica" || ko "reapply: $o n=$(n)"
 o=$(kubectl apply --server-side --force-conflicts -f $T/app.yaml 2>&1); echo "$o" | grep -q "serverside-applied" && ok "kubectl apply --server-side" || ko "ssa: $o"
 kubectl get deploy web -o yaml > $T/web.yaml 2>/dev/null && sed -i 's/replicas: 1/replicas: 2/' $T/web.yaml && kubectl replace -f $T/web.yaml >/dev/null 2>&1 && waitfor '[ "$(n)" -eq 2 ]' && ok "kubectl get -o yaml | replace" || ko "replace: $(kubectl replace -f $T/web.yaml 2>&1)"
+# the daily commands
+kubectl logs deploy/web --tail=1 2>&1 | grep -q "level=debug" && ok "kubectl logs deploy/web" || ko "logs: $(kubectl logs deploy/web --tail=1 2>&1)"
+timeout 3 kubectl logs -f web-0 > $T/lf.out 2>&1; grep -q "level=debug" $T/lf.out && ok "kubectl logs -f (stream held until stopped)" || ko "logs -f: $(cat $T/lf.out)"
+timeout 4 kubectl get pods -w > $T/w.out 2>&1 & W=$!; sleep 1.5; kubectl scale deploy web --replicas=3 >/dev/null 2>&1; wait $W
+grep -q "web-2" $T/w.out && ok "kubectl get pods -w shows a new pod" || ko "watch: $(cat $T/w.out)"
+kubectl get events 2>&1 | grep -q "Scheduled" && ok "kubectl get events" || ko "events: $(kubectl get events 2>&1 | head -3)"
+kubectl describe pod web-0 2>&1 | grep -q "Scheduled" && ok "kubectl describe pod (with events)" || ko "describe: $(kubectl describe pod web-0 2>&1 | tail -5)"
+timeout 20 kubectl rollout status deploy/web --timeout=15s 2>&1 | grep -q "successfully rolled out" && ok "kubectl rollout status" || ko "rollout status: $(timeout 20 kubectl rollout status deploy/web --timeout=15s 2>&1)"
+kubectl get deploy web 2>&1 | grep -q "^web *3/3" && ok "kubectl get deploy: READY 3/3" || ko "get deploy: $(kubectl get deploy web 2>&1)"
+kubectl set image deploy/web web=x2 >/dev/null 2>&1 || kubectl patch deploy web -p '{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"x2"}]}}}}' >/dev/null 2>&1
+kubectl rollout history deploy/web 2>&1 | grep -c "^[0-9]" | grep -q "^[2-9]" && ok "kubectl rollout history lists revisions" || ko "history: $(kubectl rollout history deploy/web 2>&1)"
+o=$(kubectl rollout undo deploy/web 2>&1); echo "$o" | grep -q "rolled back" && [ "$(kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}')" = x ] && ok "kubectl rollout undo" || ko "undo: $o image=$(kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}')"
 o=$(kubectl delete -f $T/app.yaml 2>&1); echo "$o" | grep -q 'deployment.apps "web" deleted' && waitfor '[ "$(n)" -eq 0 ]' && ok "kubectl delete -f: pods gone" || ko "delete: $o"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

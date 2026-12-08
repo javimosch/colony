@@ -197,8 +197,9 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   available yet.
 - Checked with kubectl v1.37.3 (`tests/kubectl.sh`, which skips when
   kubectl is missing): `apply -f`, re-`apply`, `apply --server-side`, `get`,
-  `label`, `scale`, `edit`, `patch --type=json`, `get -o yaml | replace`
-  and `delete -f`.
+  `label`, `scale`, `edit`, `patch --type=json`, `get -o yaml | replace`,
+  `logs` (`-f`, `deploy/NAME`), `get -w`, `get events`, `describe pod`,
+  `rollout status`, `rollout history`, `rollout undo` and `delete -f`.
 - colony serves a minimal OpenAPI v3. It declares server-side field
   validation, so kubectl validates nothing client-side; colony's own
   checks do that job.
