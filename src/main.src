@@ -118,6 +118,7 @@ func help_json() (r) {
 		"\"drain\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"events\":{\"args\":[\"[prefix]\"],\"flags\":[],\"auth\":true}," +
 		"\"volumes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
+		"\"convert\":{\"args\":[],\"flags\":[\"-f FILE|-\",\"--dir DIR\",\"--with-secrets\"],\"auth\":false}," +
 		"\"config set|delete|list\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true,\"stdin\":\"value for set\"}," +
 		"\"volume release\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
 		"\"token\":{\"args\":[\"create|revoke|list\",\"node\"],\"flags\":[],\"auth\":true}," +
@@ -248,6 +249,35 @@ func main() {
 			}
 			println(out)
 		}
+	} else if c == "convert" {
+		// Kubernetes YAML -> colony pods/configs/secrets, with notes for every loss
+		cf := flag(a, "-f", "")
+		if cf == "" {
+			die(80, "invalid_arguments", "convert needs -f FILE (- for stdin)", "colony convert -f app.yaml --dir out/")
+		}
+		if cf == "-" {
+			cf = "/dev/stdin"
+		}
+		ytext := read_file(cf)
+		if ytext == "" {
+			die(92, "not_found", "cannot read "+cf+" (or it is empty)", "")
+		}
+		ws := false
+		for _, x := range a {
+			if x == "--with-secrets" {
+				ws = true
+			}
+		}
+		cout := convert_yaml(ytext, ws)
+		if has_prefix(cout, "!") {
+			die(85, "invalid_yaml", substr(cout, 1, len(cout)), "colony convert supports block/flow YAML without anchors or tags")
+		}
+		cdir := flag(a, "--dir", "")
+		if cdir != "" {
+			written := convert_write_dir(cout, cdir, ws)
+			cout = substr(cout, 0, len(cout)-1) + ",\"dir\":" + json_quote(cdir) + ",\"files\":" + json(written) + "}"
+		}
+		println(cout)
 	} else if c == "config" {
 		// non-secret values mounted as files; stored like secrets as cfg.<name>
 		sub := ""

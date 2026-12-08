@@ -55,5 +55,5 @@ a goal: colony is not Kubernetes.
 |---|---|
 | 4. config and secrets as files | done: `files` + `colony config` (Env and Secrets ~50% → ~75%) |
 | 3. networking | done: names (needs cell --hosts-file), live /colony, expose_mode http |
-| 2. `colony convert` | planned |
+| 2. `colony convert` | done: workloads, Services, ConfigMaps, Secrets, with notes; YAML subset reader in MFL |
 | 1. OCI images | planned |

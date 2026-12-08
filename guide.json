@@ -34,7 +34,8 @@
     "volume": "volumes: [\"NAME:/dir[:ro]\"] mounts $COLONY_HOME/volumes/NAME on the node; in a cluster the volume binds to the node it is first placed on, the pod only ever runs there, and waits (reason shown in get) while that node is down; colony never deletes volume data",
     "files": "files: [\"/dir/name=config:NAME\" | \"/dir/name=secret:NAME\"] writes values as read-only files in the jail (one read-only mount per top-level dir); `colony config set NAME < file` stores non-secret values; changing a referenced config or secret rolls the pod; a missing one is shown as the instance reason",
     "service_names": "every jail sees /colony (read-only, live): services.env (COLONY_SVC_<NAME>=host:port, updated without restarts) and hosts; with a cell that has --hosts-file, each service also resolves by name (api, api.colony) in /etc/hosts. /colony is reserved",
-    "expose_mode": "expose_mode: tcp (default, bytes untouched) | http: the proxy drops client-sent X-Forwarded-For/X-Real-IP/Forwarded, sets them to the real client address, and adds Connection: close (one request per connection)"
+    "expose_mode": "expose_mode: tcp (default, bytes untouched) | http: the proxy drops client-sent X-Forwarded-For/X-Real-IP/Forwarded, sets them to the real client address, and adds Connection: close (one request per connection)",
+    "convert": "colony convert maps Deployment/StatefulSet/DaemonSet/ReplicaSet/Pod/Job/CronJob + Service + ConfigMap + Secret: first container only, command+args -> cmd, env/valueFrom/envFrom, readiness/liveness probes, memory limit, nodeSelector, PVC -> volumes, configMap/secret volumes -> files, nested or system mount paths move to a top-level dir (args follow), cron -> every_s where it is an interval. Read the notes: the app must listen on $PORT when exposed, and images are not pulled. YAML subset: no anchors, aliases or tags"
   },
   "commands": {
     "apply -f FILE": "declare or update a pod",
@@ -58,7 +59,8 @@
     "feedback MESSAGE [-kind bug|idea|praise|note] [-context TEXT]": "send feedback to the relay; never fails",
     "update [--check] [--force] | install [--prefix] | uninstall [--prefix]": "self-update from GitHub releases (exit 5 = update available with --check); install copies the binary to ~/.local/bin",
     "volumes | volume release NAME": "list volume→node bindings; release drops one so the next placement starts empty on any node (the old data stays on the old node)",
-    "config set NAME | config delete NAME | config list": "manage configs (values mounted as files); set reads the value from stdin"
+    "config set NAME | config delete NAME | config list": "manage configs (values mounted as files); set reads the value from stdin",
+    "convert -f FILE|- [--dir DIR] [--with-secrets]": "Kubernetes YAML -> colony pods, configs, secrets as JSON, with a note for every field dropped or changed; --dir writes one file per pod plus configs/, secrets/ (only with --with-secrets) and apply.sh"
   },
   "examples": [
     {

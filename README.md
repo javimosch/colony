@@ -111,6 +111,32 @@ and Secret volumes:
   default `tcp` mode passes bytes untouched. `tests/net.sh` covers all of
   this.
 
+## From Kubernetes YAML
+
+```sh
+colony convert -f app.yaml                         # JSON: pods, configs, secrets, notes
+colony convert -f app.yaml --dir out --with-secrets && sh out/apply.sh
+```
+
+`convert` reads Deployments, StatefulSets, DaemonSets, ReplicaSets, Pods,
+Jobs, CronJobs, Services, ConfigMaps and Secrets. Every field it drops or
+changes becomes a note, for example:
+- sidecar containers;
+- CPU limits;
+- `emptyDir`;
+- Ingress;
+- a mount under `/etc` moved to a top-level directory (command arguments
+  follow the move);
+- a cron schedule that runs at fixed times and becomes an interval.
+
+Two notes matter most:
+- **Ports:** an exposed app must listen on `$PORT`.
+- **Images:** images are not pulled.
+
+The YAML reader is a subset: block and flow style, quoted and block scalars,
+several documents per file, but no anchors, aliases or tags.
+`tests/convert.sh` converts a manifest set and runs the result.
+
 ## Volumes
 
 ```json

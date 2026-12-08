@@ -38,5 +38,5 @@ S=$(curl -s -m 3 -H "$H" "$U/watch?coll=articles&since=0&timeout=1" | sed -n 's/
 sleep 1; IP=$($C get | sed -n 's/.*"port":\([0-9]*\).*/\1/p'); pkill -9 -f -- "poche serve $IP"; wait $WK
 read rc el < $T/wk.rc
 [ $el -lt 5000 ] && ok "SIGKILL: held watcher ended ${el} ms in (curl exit $rc), it did not hang" || ko "watcher hung ${el} ms"
-waitfor '$C get | grep -q "\"ready\":true"' && curl -sf -m 2 -H "$H" $U/api/articles | grep -q '"two"' && ok "restarted; data kept (volume)" || ko "after restart: $($C get)"
+waitfor '$C get | grep -q "\"restarts\":[1-9]" && $C get | grep -q "\"ready\":true"' && curl -sf -m 2 -H "$H" $U/api/articles | grep -q '"two"' && ok "restarted; data kept (volume)" || ko "after restart: $($C get)"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; tail -3 $T/agent.err; tail -5 $T/logs/poche-0.log; exit 1; }

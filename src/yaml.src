@@ -1,0 +1,433 @@
+// A YAML subset reader for `colony convert` (machin has no YAML builtin).
+// Supported: block mappings and sequences (including "- key: v" items and
+// sequences at their parent key's indent), plain/single/double-quoted
+// scalars, | and > block scalars, flow [a, b] and {k: v} of scalars, comments,
+// and several documents separated by ---. Not supported: anchors/aliases,
+// tags, multi-line plain scalars, nested flow collections (kept as text).
+//
+// The result is one flat map shared by all documents. A node's path is the
+// document index followed by its keys/indices, joined by tabs ("0\tspec\treplicas").
+// m["k\t"+path] = map|seq|str, m["v\t"+path] = scalar text, m["c\t"+path] =
+// child keys in order, one per line.
+
+func y_indent(s) (r) {
+	r = 0
+	for r < len(s) && substr(s, r, r+1) == " " {
+		r = r + 1
+	}
+}
+
+// drop a trailing comment: "#" at the start or after a space, outside quotes
+func y_strip_comment(s) (r) {
+	q := ""
+	i := 0
+	for i < len(s) {
+		ch := substr(s, i, i+1)
+		if q != "" {
+			if q == "\"" && ch == "\\" {
+				i = i + 2
+				continue
+			}
+			if ch == q {
+				q = ""
+			}
+		} else if ch == "\"" || ch == "'" {
+			pv := " "
+			if i > 0 {
+				pv = substr(s, i-1, i)
+			}
+			if pv == " " || pv == "[" || pv == "{" || pv == "," || pv == ":" || pv == "-" {
+				q = ch
+			}
+		} else if ch == "#" && (i == 0 || substr(s, i-1, i) == " ") {
+			return substr(s, 0, i)
+		}
+		i = i + 1
+	}
+	return s
+}
+
+// index of the ":" that ends a mapping key, or -1
+func y_map_colon(t) (r) {
+	i := 0
+	if has_prefix(t, "\"") || has_prefix(t, "'") {
+		q := substr(t, 0, 1)
+		i = 1
+		for i < len(t) && substr(t, i, i+1) != q {
+			if q == "\"" && substr(t, i, i+1) == "\\" {
+				i = i + 1
+			}
+			i = i + 1
+		}
+		i = i + 1
+		if i < len(t) && substr(t, i, i+1) == ":" && (i+1 == len(t) || substr(t, i+1, i+2) == " ") {
+			return i
+		}
+		return -1
+	}
+	if has_prefix(t, "[") || has_prefix(t, "{") || has_prefix(t, "@@yblock:") {
+		return -1
+	}
+	for i < len(t) {
+		if substr(t, i, i+1) == ":" && (i+1 == len(t) || substr(t, i+1, i+2) == " ") {
+			return i
+		}
+		i = i + 1
+	}
+	return -1
+}
+
+// position of a block scalar indicator ending the line ("key: |", "- >-"), or -1
+func y_block_head(t) (r) {
+	sp := -1
+	for _, i := range upto(len(t)) {
+		if substr(t, i, i+1) == " " {
+			sp = i
+		}
+	}
+	if sp < 0 {
+		return -1
+	}
+	ind := substr(t, sp+1, len(t))
+	if ind != "|" && ind != "|-" && ind != "|+" && ind != ">" && ind != ">-" && ind != ">+" {
+		return -1
+	}
+	pre := trim(substr(t, 0, sp))
+	if has_suffix(pre, ":") || pre == "-" {
+		return sp + 1
+	}
+	return -1
+}
+
+// split the text into (indent, text) lines; block scalars become
+// "@@yblock:N" with their value in blocks[N]; "- x" items become a "-" line
+// plus x one level deeper; "---" is indent -1
+func yaml_lines(text) (inds, txts, blocks) {
+	inds = []int{}
+	txts = []string{}
+	blocks = []string{}
+	raw := split(replace(text, "\r", ""), "\n")
+	i := 0
+	for i < len(raw) {
+		l := raw[i]
+		n := y_indent(l)
+		t := trim(y_strip_comment(l))
+		i = i + 1
+		if t == "" || t == "..." || has_prefix(t, "%") {
+			continue
+		}
+		if t == "---" || has_prefix(t, "--- ") {
+			inds = append(inds, -1)
+			txts = append(txts, "---")
+			continue
+		}
+		bs := y_block_head(t)
+		if bs >= 0 {
+			style := substr(t, bs, len(t))
+			body := []string{}
+			bi := -1
+			for i < len(raw) {
+				rl := raw[i]
+				if trim(rl) == "" {
+					body = append(body, "")
+					i = i + 1
+					continue
+				}
+				ri := y_indent(rl)
+				if ri <= n {
+					break
+				}
+				if bi < 0 {
+					bi = ri
+				}
+				cut := bi
+				if ri < bi {
+					cut = ri
+				}
+				body = append(body, substr(rl, cut, len(rl)))
+				i = i + 1
+			}
+			for len(body) > 0 && body[len(body)-1] == "" {
+				body = body[0 : len(body)-1]
+			}
+			val := ""
+			if has_prefix(style, "|") {
+				val = join(body, "\n")
+			} else {
+				for _, bl := range body {
+					if bl == "" {
+						val = val + "\n"
+					} else if val == "" || has_suffix(val, "\n") {
+						val = val + bl
+					} else {
+						val = val + " " + bl
+					}
+				}
+			}
+			if !has_suffix(style, "-") && len(body) > 0 {
+				val = val + "\n"
+			}
+			blocks = append(blocks, val)
+			t = substr(t, 0, bs) + "@@yblock:" + str(len(blocks)-1)
+		}
+		for has_prefix(t, "- ") || t == "-" {
+			inds = append(inds, n)
+			txts = append(txts, "-")
+			if t == "-" {
+				t = ""
+				break
+			}
+			rest := substr(t, 2, len(t))
+			n = n + 2 + y_indent(rest)
+			t = trim(rest)
+		}
+		if t != "" {
+			inds = append(inds, n)
+			txts = append(txts, t)
+		}
+	}
+}
+
+func y_unquote(t) (r) {
+	if len(t) >= 2 && has_prefix(t, "'") && has_suffix(t, "'") {
+		return replace(substr(t, 1, len(t)-1), "''", "'")
+	}
+	if len(t) >= 2 && has_prefix(t, "\"") && has_suffix(t, "\"") {
+		s := substr(t, 1, len(t)-1)
+		r = ""
+		i := 0
+		for i < len(s) {
+			ch := substr(s, i, i+1)
+			if ch == "\\" && i+1 < len(s) {
+				e := substr(s, i+1, i+2)
+				if e == "n" {
+					r = r + "\n"
+				} else if e == "t" {
+					r = r + "\t"
+				} else if e == "r" {
+					r = r + "\r"
+				} else {
+					r = r + e
+				}
+				i = i + 2
+				continue
+			}
+			r = r + ch
+			i = i + 1
+		}
+		return r
+	}
+	if t == "~" || t == "null" || t == "Null" || t == "NULL" {
+		return ""
+	}
+	return t
+}
+
+// split a flow collection's inside on top-level commas
+func y_flow_split(s) (r) {
+	r = []string{}
+	q := ""
+	depth := 0
+	cur := ""
+	i := 0
+	for i < len(s) {
+		ch := substr(s, i, i+1)
+		if q != "" {
+			cur = cur + ch
+			if q == "\"" && ch == "\\" && i+1 < len(s) {
+				cur = cur + substr(s, i+1, i+2)
+				i = i + 2
+				continue
+			}
+			if ch == q {
+				q = ""
+			}
+		} else if ch == "\"" || ch == "'" {
+			q = ch
+			cur = cur + ch
+		} else if ch == "[" || ch == "{" {
+			depth = depth + 1
+			cur = cur + ch
+		} else if ch == "]" || ch == "}" {
+			depth = depth - 1
+			cur = cur + ch
+		} else if ch == "," && depth == 0 {
+			r = append(r, trim(cur))
+			cur = ""
+		} else {
+			cur = cur + ch
+		}
+		i = i + 1
+	}
+	if trim(cur) != "" {
+		r = append(r, trim(cur))
+	}
+}
+
+func y_set(m, p, v) {
+	m["k\t"+p] = "str"
+	m["v\t"+p] = v
+}
+
+func y_scalar(t, p, m, blocks) {
+	if has_prefix(t, "@@yblock:") {
+		y_set(m, p, blocks[parse_int(substr(t, 9, len(t)))])
+		return
+	}
+	if has_prefix(t, "[") && has_suffix(t, "]") {
+		m["k\t"+p] = "seq"
+		ck := ""
+		for ix, it := range y_flow_split(substr(t, 1, len(t)-1)) {
+			y_scalar(it, p+"\t"+str(ix), m, blocks)
+			ck = ck + str(ix) + "\n"
+		}
+		m["c\t"+p] = ck
+		return
+	}
+	if has_prefix(t, "{") && has_suffix(t, "}") {
+		m["k\t"+p] = "map"
+		ck := ""
+		for _, it := range y_flow_split(substr(t, 1, len(t)-1)) {
+			c := y_map_colon(it)
+			if c > 0 {
+				fk := y_unquote(trim(substr(it, 0, c)))
+				y_scalar(trim(substr(it, c+1, len(it))), p+"\t"+fk, m, blocks)
+				ck = ck + fk + "\n"
+			}
+		}
+		m["c\t"+p] = ck
+		return
+	}
+	if has_prefix(t, "[") || has_prefix(t, "{") {
+		m["err"] = "unclosed flow collection (or one spanning lines, which is not supported): " + t
+	}
+	y_set(m, p, y_unquote(t))
+}
+
+func y_node(inds, txts, blocks, i, p, m) (next) {
+	if i >= len(inds) || inds[i] < 0 {
+		y_set(m, p, "")
+		return i
+	}
+	if txts[i] == "-" {
+		return y_seq(inds, txts, blocks, i, p, m)
+	}
+	if y_map_colon(txts[i]) >= 0 {
+		return y_map(inds, txts, blocks, i, p, m)
+	}
+	y_scalar(txts[i], p, m, blocks)
+	return i + 1
+}
+
+func y_seq(inds, txts, blocks, i, p, m) (next) {
+	n := inds[i]
+	m["k\t"+p] = "seq"
+	idx := 0
+	ck := ""
+	for i < len(inds) && inds[i] == n && txts[i] == "-" {
+		cp := p + "\t" + str(idx)
+		ck = ck + str(idx) + "\n"
+		if i+1 < len(inds) && inds[i+1] > n {
+			i = y_node(inds, txts, blocks, i+1, cp, m)
+		} else {
+			y_set(m, cp, "")
+			i = i + 1
+		}
+		idx = idx + 1
+	}
+	m["c\t"+p] = ck
+	return i
+}
+
+func y_map(inds, txts, blocks, i, p, m) (next) {
+	n := inds[i]
+	m["k\t"+p] = "map"
+	ck := ""
+	for i < len(inds) && inds[i] == n && txts[i] != "-" {
+		t := txts[i]
+		c := y_map_colon(t)
+		if c < 0 {
+			m["err"] = "line " + str(i+1) + " of the normalized input: expected key: value, got " + t
+			return i + 1
+		}
+		key := y_unquote(trim(substr(t, 0, c)))
+		rest := trim(substr(t, c+1, len(t)))
+		cp := p + "\t" + key
+		if !contains("\n"+ck, "\n"+key+"\n") {
+			ck = ck + key + "\n"
+		}
+		if rest == "" {
+			if i+1 < len(inds) && (inds[i+1] > n || inds[i+1] == n && txts[i+1] == "-") {
+				i = y_node(inds, txts, blocks, i+1, cp, m)
+			} else {
+				y_set(m, cp, "")
+				i = i + 1
+			}
+		} else {
+			y_scalar(rest, cp, m, blocks)
+			i = i + 1
+		}
+	}
+	m["c\t"+p] = ck
+	return i
+}
+
+// parse every document; m["err"] is set when input was left unread
+func yaml_parse(text) (m, ndocs) {
+	m = make(map[string]string)
+	inds, txts, blocks := yaml_lines(text)
+	i := 0
+	ndocs = 0
+	for i < len(inds) {
+		if inds[i] < 0 {
+			i = i + 1
+			continue
+		}
+		i = y_node(inds, txts, blocks, i, str(ndocs), m)
+		ndocs = ndocs + 1
+		if i < len(inds) && inds[i] >= 0 && m["err"] == "" {
+			m["err"] = "unexpected indentation at: " + txts[i]
+		}
+		for i < len(inds) && inds[i] >= 0 {
+			i = i + 1
+		}
+	}
+}
+
+// accessors; rel is a dotted path of keys/indices ("spec.template.spec")
+func y_path(p, rel) (r) {
+	if rel == "" {
+		return p
+	}
+	return p + "\t" + replace(rel, ".", "\t")
+}
+
+func yv(m, p, rel) (r) {
+	return m["v\t"+y_path(p, rel)]
+}
+
+func yk(m, p, rel) (r) {
+	return m["k\t"+y_path(p, rel)]
+}
+
+func ykids(m, p, rel) (r) {
+	r = []string{}
+	for _, c := range split(m["c\t"+y_path(p, rel)], "\n") {
+		if c != "" {
+			r = append(r, c)
+		}
+	}
+}
+
+// a sequence of scalars -> []string
+func ystrs(m, p, rel) (r) {
+	r = []string{}
+	for _, c := range ykids(m, p, rel) {
+		r = append(r, yv(m, y_path(p, rel), c))
+	}
+}
+
+// value of child `key` under rel; key is literal (it may contain dots)
+func yvk(m, p, rel, key) (r) {
+	return m["v\t"+y_path(p, rel)+"\t"+key]
+}

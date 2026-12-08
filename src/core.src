@@ -275,7 +275,7 @@ func check_pod(raw) (r) {
 		ftops["/"+substr(rest, 0, index(rest, "/"))] = 1
 	}
 	for _, t := range keys(ftops) {
-		if t == "/usr" || t == "/app" || t == "/tmp" || t == "/proc" || t == "/dev" {
+		if t == "/usr" || t == "/app" || t == "/tmp" || t == "/proc" || t == "/dev" || t == "/etc" || t == "/bin" || t == "/sbin" || t == "/lib" || t == "/lib64" || t == "/sys" {
 			return "files cannot go under " + t
 		}
 		for _, b := range p.binds {

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `colony convert` (k3s gap 2): Kubernetes YAML -> colony pods, configs and
+  secrets, with a note for every loss; `--dir` writes files and apply.sh.
+  Includes a YAML subset reader written in MFL.
+- `files` cannot target system directories (/etc, /bin, /lib, ...).
 - Networking (k3s gap 3): service names via cell `--hosts-file`, a live
   read-only `/colony` directory (services.env, hosts), and `expose_mode: http`
   (real client address in X-Forwarded-For, forged headers dropped).

@@ -1,0 +1,546 @@
+// colony convert: Kubernetes manifests (YAML, several documents) -> colony
+// pods, configs and secrets, plus a note for every field that was dropped or
+// changed. Nothing is guessed silently: each loss is a note.
+
+// "My_App.v2" -> "my-app-v2" (valid_name)
+func k_name(s) (r) {
+	ok := "abcdefghijklmnopqrstuvwxyz0123456789"
+	r = ""
+	for _, i := range upto(len(s)) {
+		ch := to_lower(substr(s, i, i+1))
+		if contains(ok, ch) {
+			r = r + ch
+		} else if r != "" && !has_suffix(r, "-") {
+			r = r + "-"
+		}
+	}
+	for has_suffix(r, "-") {
+		r = substr(r, 0, len(r)-1)
+	}
+	if len(r) > 48 {
+		r = substr(r, 0, 48)
+	}
+	if r == "" {
+		r = "x"
+	}
+}
+
+func cv_note(acc, what, msg) {
+	acc["notes"] = acc["notes"] + "\n" + what + ": " + replace(msg, "\n", "\\n")
+}
+
+func cv_lines(s) (r) {
+	r = []string{}
+	for _, l := range split(s, "\n") {
+		if l != "" {
+			r = append(r, l)
+		}
+	}
+}
+
+// a mount path colony can use: one top-level directory that is not a system dir
+func cv_top(mpath, vname, what, acc) (r) {
+	bad := "/etc /usr /app /tmp /proc /dev /bin /sbin /lib /lib64 /sys /colony /"
+	rest := substr(mpath, 1, len(mpath))
+	if has_prefix(mpath, "/") && !contains(rest, "/") && rest != "" && !contains(" "+bad+" ", " "+mpath+" ") {
+		return mpath
+	}
+	r = "/" + k_name(vname)
+	cv_note(acc, what, "mount "+mpath+" moved to "+r+" (colony mounts one top-level directory, not under a system directory)")
+	acc["moved"] = acc["moved"] + "\n" + mpath + "\t" + r
+}
+
+func cv_mem(q, what, acc) (r) {
+	if q == "" {
+		return ""
+	}
+	u2 := ""
+	if len(q) > 2 {
+		u2 = substr(q, len(q)-2, len(q))
+	}
+	num := q
+	r = ""
+	if u2 == "Ki" || u2 == "Mi" || u2 == "Gi" {
+		num = substr(q, 0, len(q)-2)
+		r = num + substr(u2, 0, 1)
+	} else if has_suffix(q, "k") || has_suffix(q, "M") || has_suffix(q, "G") {
+		num = substr(q, 0, len(q)-1)
+		r = num + to_upper(substr(q, len(q)-1, len(q)))
+		cv_note(acc, what, "memory "+q+" (decimal units) read as "+r+" (binary units)")
+	} else {
+		r = q
+	}
+	if mem_bytes(r) <= 0 {
+		cv_note(acc, what, "memory limit "+q+" not understood: dropped")
+		return ""
+	}
+}
+
+// cron -> seconds between runs, for the schedules colony's every_s can express
+func cv_every(s, what, acc) (r) {
+	if s == "@hourly" {
+		return 3600
+	}
+	if s == "@daily" || s == "@midnight" {
+		return 86400
+	}
+	if s == "@weekly" {
+		return 604800
+	}
+	f := []string{}
+	for _, x := range split(trim(s), " ") {
+		if x != "" {
+			f = append(f, x)
+		}
+	}
+	if len(f) == 5 && f[2] == "*" && f[3] == "*" && f[4] == "*" {
+		if f[0] == "*" && f[1] == "*" {
+			return 60
+		}
+		if has_prefix(f[0], "*/") && f[1] == "*" && parse_int(substr(f[0], 2, len(f[0]))) > 0 {
+			return parse_int(substr(f[0], 2, len(f[0]))) * 60
+		}
+		if parse_int(f[0]) >= 0 && str(parse_int(f[0])) == f[0] {
+			if f[1] == "*" {
+				if f[0] != "0" {
+					cv_note(acc, what, "schedule "+s+": runs hourly, not at minute "+f[0])
+				}
+				return 3600
+			}
+			if has_prefix(f[1], "*/") && parse_int(substr(f[1], 2, len(f[1]))) > 0 {
+				cv_note(acc, what, "schedule "+s+": every "+substr(f[1], 2, len(f[1]))+" h from when it was applied, not at fixed times")
+				return parse_int(substr(f[1], 2, len(f[1]))) * 3600
+			}
+			if str(parse_int(f[1])) == f[1] {
+				cv_note(acc, what, "schedule "+s+": runs every 24 h from when it was applied, not at "+f[1]+":"+f[0])
+				return 86400
+			}
+		}
+	}
+	cv_note(acc, what, "schedule "+s+" cannot be expressed as an interval: the job runs once; set every_s by hand")
+	return 0
+}
+
+// probe -> command run inside the jail
+func cv_probe(m, base, pr, port_expr) (r) {
+	r = []string{}
+	if yk(m, base, pr+".exec.command") == "seq" {
+		return ystrs(m, base, pr+".exec.command")
+	}
+	if yk(m, base, pr+".httpGet") == "map" {
+		path := yv(m, base, pr+".httpGet.path")
+		if path == "" {
+			path = "/"
+		}
+		return []string{"sh", "-c", "curl -sf -m 2 -o /dev/null http://127.0.0.1:" + port_expr + path}
+	}
+	if yk(m, base, pr+".tcpSocket") == "map" {
+		return []string{"sh", "-c", "curl -s -m 1 -o /dev/null telnet://127.0.0.1:" + port_expr + " </dev/null; [ $? -ne 7 ]"}
+	}
+}
+
+func cv_strs(a) (r) {
+	return json(a)
+}
+
+func cv_workload(m, d, kind, acc, look, svcs) {
+	base := str(d)
+	name := k_name(yv(m, base, "metadata.name"))
+	what := kind + "/" + name
+	ps := "spec.template.spec"
+	lab := "spec.template.metadata.labels"
+	if kind == "Pod" {
+		ps = "spec"
+		lab = "metadata.labels"
+	} else if kind == "CronJob" {
+		ps = "spec.jobTemplate.spec.template.spec"
+		lab = "spec.jobTemplate.spec.template.metadata.labels"
+	}
+	cts := ykids(m, base, ps+".containers")
+	if len(cts) == 0 {
+		cv_note(acc, what, "no containers: skipped")
+		return
+	}
+	c0 := ps + ".containers.0"
+	f := "\"name\":" + json_quote(name)
+	for ci, cn := range cts {
+		if ci > 0 {
+			cv_note(acc, what, "container "+yv(m, base, ps+".containers."+cn+".name")+" dropped: colony runs one process per pod, make it its own pod")
+		}
+	}
+	if len(ykids(m, base, ps+".initContainers")) > 0 {
+		cv_note(acc, what, "initContainers dropped: run them as a job (kind job) before applying")
+	}
+	cmd := ystrs(m, base, c0+".command")
+	for _, a := range ystrs(m, base, c0+".args") {
+		cmd = append(cmd, a)
+	}
+	img := yv(m, base, c0+".image")
+	if img != "" {
+		cv_note(acc, what, "image "+img+": colony pods run host binaries (or an image tarball); install the program on the nodes or bind it")
+	}
+	if len(cmd) == 0 {
+		cv_note(acc, what, "no command or args (the image entrypoint is not known here): set cmd by hand")
+	}
+	f = f + ",\"cmd\":" + cv_strs(cmd) + ",\"net\":\"host\""
+	reps := 1
+	if kind == "Deployment" || kind == "StatefulSet" || kind == "ReplicaSet" {
+		if yv(m, base, "spec.replicas") != "" {
+			reps = parse_int(yv(m, base, "spec.replicas"))
+		}
+		if kind == "StatefulSet" {
+			cv_note(acc, what, "StatefulSet: replicas have no stable identity (name-0, name-1 ...) or own storage in colony")
+		}
+	}
+	if kind == "DaemonSet" {
+		f = f + ",\"max_per_node\":1"
+		cv_note(acc, what, "DaemonSet: colony has no one-per-node mode; replicas 1 with max_per_node 1, raise replicas to the node count")
+	}
+	if kind == "Job" || kind == "CronJob" {
+		f = f + ",\"kind\":\"job\""
+		js := "spec"
+		if kind == "CronJob" {
+			js = "spec.jobTemplate.spec"
+			ev := cv_every(yv(m, base, "spec.schedule"), what, acc)
+			if ev > 0 {
+				f = f + ",\"every_s\":" + str(ev)
+			}
+		}
+		if yv(m, base, js+".backoffLimit") != "" {
+			f = f + ",\"backoff_limit\":" + str(parse_int(yv(m, base, js+".backoffLimit")))
+		}
+		if parse_int(yv(m, base, js+".parallelism")) > 1 || parse_int(yv(m, base, js+".completions")) > 1 {
+			cv_note(acc, what, "parallelism/completions dropped: one run per schedule")
+		}
+	} else {
+		f = f + ",\"replicas\":" + str(reps)
+	}
+	if kind == "Pod" && yv(m, base, "spec.restartPolicy") == "Never" {
+		f = f + ",\"restart\":\"never\""
+	}
+	// service in front of these pods: a Service whose selector matches the labels
+	expose := 0
+	for _, sd := range svcs {
+		sb := str(sd)
+		sel := ykids(m, sb, "spec.selector")
+		hit := len(sel) > 0
+		for _, k := range sel {
+			if yvk(m, base, lab, k) != yvk(m, sb, "spec.selector", k) {
+				hit = false
+			}
+		}
+		if hit && expose == 0 {
+			expose = parse_int(yv(m, sb, "spec.ports.0.port"))
+			look["svcused\t"+sb] = "1"
+			sn := k_name(yv(m, sb, "metadata.name"))
+			if sn != name {
+				cv_note(acc, what, "Service "+sn+" becomes this pod's expose port; other pods reach it as "+name+" (not "+sn+") and COLONY_SVC_"+to_upper(replace(name, "-", "_")))
+			}
+			if len(ykids(m, sb, "spec.ports")) > 1 {
+				cv_note(acc, what, "Service "+sn+": only its first port ("+str(expose)+") is exposed")
+			}
+			ty := yv(m, sb, "spec.type")
+			if ty == "NodePort" || ty == "LoadBalancer" {
+				cv_note(acc, what, "Service type "+ty+": colony exposes the port on every node already")
+			}
+		}
+	}
+	port_expr := "$PORT"
+	if expose > 0 {
+		f = f + ",\"expose\":" + str(expose)
+		cp := yv(m, base, c0+".ports.0.containerPort")
+		was := ""
+		if cp != "" {
+			was = " (it listened on " + cp + ")"
+		}
+		cv_note(acc, what, "colony gives each replica its own port in $PORT and proxies "+str(expose)+" to it: the app must listen on $PORT"+was)
+	} else if yv(m, base, c0+".ports.0.containerPort") != "" {
+		port_expr = yv(m, base, c0+".ports.0.containerPort")
+	}
+	// env
+	env := []string{}
+	sec := []string{}
+	for _, ei := range ykids(m, base, c0+".env") {
+		ep := c0 + ".env." + ei
+		en := yv(m, base, ep+".name")
+		if yk(m, base, ep+".valueFrom.secretKeyRef") == "map" {
+			sec = append(sec, en+"="+k_name(yv(m, base, ep+".valueFrom.secretKeyRef.name")+"-"+yv(m, base, ep+".valueFrom.secretKeyRef.key")))
+		} else if yk(m, base, ep+".valueFrom.configMapKeyRef") == "map" {
+			ck := "cm\t" + yv(m, base, ep+".valueFrom.configMapKeyRef.name") + "\t" + yv(m, base, ep+".valueFrom.configMapKeyRef.key")
+			if has(look, ck) {
+				env = append(env, en+"="+look[ck])
+			} else {
+				cv_note(acc, what, "env "+en+": ConfigMap key not in the input: dropped")
+			}
+		} else if yk(m, base, ep+".valueFrom") == "map" {
+			cv_note(acc, what, "env "+en+": valueFrom (fieldRef/resourceFieldRef) dropped")
+		} else {
+			env = append(env, en+"="+yv(m, base, ep+".value"))
+		}
+	}
+	for _, ei := range ykids(m, base, c0+".envFrom") {
+		ep := c0 + ".envFrom." + ei
+		pre := yv(m, base, ep+".prefix")
+		if yk(m, base, ep+".configMapRef") == "map" {
+			cm := yv(m, base, ep+".configMapRef.name")
+			if !has(look, "cmkeys\t"+cm) {
+				cv_note(acc, what, "envFrom ConfigMap "+cm+" not in the input: dropped")
+			}
+			for _, k := range cv_lines(look["cmkeys\t"+cm]) {
+				env = append(env, pre+k+"="+look["cm\t"+cm+"\t"+k])
+			}
+		}
+		if yk(m, base, ep+".secretRef") == "map" {
+			sn := yv(m, base, ep+".secretRef.name")
+			if !has(look, "seckeys\t"+sn) {
+				cv_note(acc, what, "envFrom Secret "+sn+" not in the input (its keys are unknown): dropped")
+			}
+			for _, k := range cv_lines(look["seckeys\t"+sn]) {
+				sec = append(sec, pre+k+"="+k_name(sn+"-"+k))
+			}
+		}
+	}
+	if len(env) > 0 {
+		f = f + ",\"env\":" + cv_strs(env)
+	}
+	if len(sec) > 0 {
+		f = f + ",\"secrets\":" + cv_strs(sec)
+	}
+	mem := cv_mem(yv(m, base, c0+".resources.limits.memory"), what, acc)
+	if mem != "" {
+		f = f + ",\"mem\":" + json_quote(mem)
+	}
+	if yv(m, base, c0+".resources.limits.cpu") != "" || yv(m, base, c0+".resources.requests.cpu") != "" {
+		cv_note(acc, what, "cpu requests/limits dropped (colony schedules on memory only)")
+	}
+	rp := cv_probe(m, base, c0+".readinessProbe", port_expr)
+	if len(rp) > 0 {
+		f = f + ",\"ready\":" + cv_strs(rp)
+	}
+	lp := cv_probe(m, base, c0+".livenessProbe", port_expr)
+	if len(lp) > 0 {
+		f = f + ",\"probe\":" + cv_strs(lp)
+		if yv(m, base, c0+".livenessProbe.periodSeconds") != "" {
+			f = f + ",\"probe_every_ms\":" + str(parse_int(yv(m, base, c0+".livenessProbe.periodSeconds"))*1000)
+		}
+		if yv(m, base, c0+".livenessProbe.failureThreshold") != "" {
+			f = f + ",\"probe_fails\":" + str(parse_int(yv(m, base, c0+".livenessProbe.failureThreshold")))
+		}
+	}
+	ns := []string{}
+	for _, k := range ykids(m, base, ps+".nodeSelector") {
+		ns = append(ns, k+"="+yvk(m, base, ps+".nodeSelector", k))
+	}
+	if len(ns) > 0 {
+		f = f + ",\"node_selector\":" + cv_strs(ns)
+	}
+	// volumes
+	vols := []string{}
+	binds := []string{}
+	files := []string{}
+	vct := ""
+	for _, vi := range ykids(m, base, "spec.volumeClaimTemplates") {
+		vct = vct + yv(m, base, "spec.volumeClaimTemplates."+vi+".metadata.name") + "\n"
+	}
+	for _, mi := range ykids(m, base, c0+".volumeMounts") {
+		mp := c0 + ".volumeMounts." + mi
+		vn := yv(m, base, mp+".name")
+		mpath := yv(m, base, mp+".mountPath")
+		ro := yv(m, base, mp+".readOnly") == "true"
+		if yv(m, base, mp+".subPath") != "" {
+			cv_note(acc, what, "volumeMount "+vn+": subPath dropped")
+		}
+		vp := ""
+		for _, vj := range ykids(m, base, ps+".volumes") {
+			if yv(m, base, ps+".volumes."+vj+".name") == vn {
+				vp = ps + ".volumes." + vj
+			}
+		}
+		mode := ""
+		if ro {
+			mode = ":ro"
+		}
+		if vp == "" && contains("\n"+vct, "\n"+vn+"\n") {
+			vols = append(vols, k_name(name+"-"+vn)+":"+cv_top(mpath, vn, what, acc)+mode)
+			if reps > 1 {
+				cv_note(acc, what, "volumeClaimTemplate "+vn+": one volume shared by all replicas, on one node (k8s gives each replica its own)")
+			}
+		} else if vp == "" {
+			cv_note(acc, what, "volumeMount "+vn+" has no volume: dropped")
+		} else if yk(m, base, vp+".persistentVolumeClaim") == "map" {
+			vols = append(vols, k_name(yv(m, base, vp+".persistentVolumeClaim.claimName"))+":"+cv_top(mpath, vn, what, acc)+mode)
+		} else if yk(m, base, vp+".configMap") == "map" || yk(m, base, vp+".secret") == "map" {
+			src := "config"
+			obj := yv(m, base, vp+".configMap.name")
+			lk := "cmkeys\t" + obj
+			if yk(m, base, vp+".secret") == "map" {
+				src = "secret"
+				obj = yv(m, base, vp+".secret.secretName")
+				lk = "seckeys\t" + obj
+			}
+			top := cv_top(mpath, vn, what, acc)
+			vkey := "configMap"
+			if src == "secret" {
+				vkey = "secret"
+			}
+			its := ykids(m, base, vp+"."+vkey+".items")
+			if len(its) > 0 {
+				ip := vp + "." + vkey + ".items."
+				for _, it := range its {
+					files = append(files, top+"/"+yv(m, base, ip+it+".path")+"="+src+":"+k_name(obj+"-"+yv(m, base, ip+it+".key")))
+				}
+			} else if has(look, lk) {
+				for _, k := range cv_lines(look[lk]) {
+					files = append(files, top+"/"+k+"="+src+":"+k_name(obj+"-"+k))
+				}
+			} else {
+				cv_note(acc, what, "volume "+vn+": "+src+" "+obj+" not in the input (its keys are unknown): dropped")
+			}
+		} else if yk(m, base, vp+".hostPath") == "map" {
+			binds = append(binds, yv(m, base, vp+".hostPath.path")+":"+cv_top(mpath, vn, what, acc)+mode)
+		} else if yk(m, base, vp+".emptyDir") == "map" {
+			cv_note(acc, what, "emptyDir "+vn+" ("+mpath+") dropped: each jail has a private /tmp")
+		} else {
+			cv_note(acc, what, "volume "+vn+": this volume type is not supported: dropped")
+		}
+	}
+	// arguments that pointed into a moved mount follow it
+	ncmd := []string{}
+	for _, a := range cmd {
+		na := a
+		for _, mv := range cv_lines(acc["moved"]) {
+			mo := split(mv, "\t")
+			if na == mo[0] {
+				na = mo[1]
+			}
+			na = replace(na, mo[0]+"/", mo[1]+"/")
+		}
+		if na != a {
+			cv_note(acc, what, "paths in the command rewritten to follow the moved mount(s)")
+		}
+		ncmd = append(ncmd, na)
+	}
+	acc["moved"] = ""
+	f = replace(f, ",\"cmd\":"+cv_strs(cmd)+",", ",\"cmd\":"+cv_strs(ncmd)+",")
+	if len(vols) > 0 {
+		f = f + ",\"volumes\":" + cv_strs(vols)
+	}
+	if len(binds) > 0 {
+		f = f + ",\"binds\":" + cv_strs(binds)
+	}
+	if len(files) > 0 {
+		f = f + ",\"files\":" + cv_strs(files)
+	}
+	why := check_pod("{" + f + "}")
+	if why != "" {
+		cv_note(acc, what, "colony apply would refuse this pod until fixed: "+why)
+	}
+	acc["pods"] = acc["pods"] + "\n{" + f + "}"
+	acc["podnames"] = acc["podnames"] + "\n" + name
+}
+
+// -> the conversion as JSON; with_secrets puts secret values in it
+func convert_yaml(text, with_secrets) (r) {
+	m, n := yaml_parse(text)
+	if m["err"] != "" {
+		return "!" + m["err"]
+	}
+	acc := make(map[string]string)
+	look := make(map[string]string)
+	cfgs := []string{}
+	secs := []string{}
+	svcs := []int{}
+	for _, d := range upto(n) {
+		b := str(d)
+		kind := yv(m, b, "kind")
+		on := yv(m, b, "metadata.name")
+		if kind == "ConfigMap" {
+			ks := ""
+			for _, k := range ykids(m, b, "data") {
+				look["cm\t"+on+"\t"+k] = yvk(m, b, "data", k)
+				ks = ks + k + "\n"
+				cfgs = append(cfgs, "{\"name\":"+json_quote(k_name(on+"-"+k))+",\"value\":"+json_quote(yvk(m, b, "data", k))+"}")
+			}
+			look["cmkeys\t"+on] = ks
+			if len(ykids(m, b, "binaryData")) > 0 {
+				cv_note(acc, "ConfigMap/"+on, "binaryData dropped")
+			}
+		} else if kind == "Secret" {
+			ks := ""
+			for _, sect := range []string{"data", "stringData"} {
+				for _, k := range ykids(m, b, sect) {
+					v := yvk(m, b, sect, k)
+					if sect == "data" {
+						v = base64_decode(v)
+					}
+					ks = ks + k + "\n"
+					e := "{\"name\":" + json_quote(k_name(on+"-"+k))
+					if with_secrets {
+						e = e + ",\"value\":" + json_quote(v)
+					}
+					secs = append(secs, e+"}")
+				}
+			}
+			look["seckeys\t"+on] = ks
+		} else if kind == "Service" {
+			svcs = append(svcs, d)
+		}
+	}
+	for _, d := range upto(n) {
+		b := str(d)
+		kind := yv(m, b, "kind")
+		on := yv(m, b, "metadata.name")
+		if kind == "Deployment" || kind == "StatefulSet" || kind == "DaemonSet" || kind == "ReplicaSet" || kind == "Pod" || kind == "Job" || kind == "CronJob" {
+			cv_workload(m, d, kind, acc, look, svcs)
+		} else if kind == "PersistentVolumeClaim" {
+			cv_note(acc, kind+"/"+on, "nothing to create: colony makes a volume on first use (size and storage class dropped)")
+		} else if kind != "ConfigMap" && kind != "Secret" && kind != "Service" {
+			if kind == "" {
+				kind = "(no kind)"
+			}
+			cv_note(acc, kind+"/"+on, "not converted")
+		}
+	}
+	for _, sd := range svcs {
+		if !has(look, "svcused\t"+str(sd)) {
+			cv_note(acc, "Service/"+yv(m, str(sd), "metadata.name"), "selects no converted pod: dropped")
+		}
+	}
+	return "{\"ok\":true,\"pods\":[" + join(cv_lines(acc["pods"]), ",") + "],\"configs\":[" + join(cfgs, ",") + "],\"secrets\":[" + join(secs, ",") + "],\"notes\":" + json(cv_lines(acc["notes"])) + "}"
+}
+
+type CvItem struct {
+	name string
+	value string
+}
+
+// --dir: one file per pod, configs/, secrets/ (owner-only) and apply.sh
+func convert_write_dir(out, dir, with_secrets) (r) {
+	system("umask 077 && mkdir -p " + shq(dir+"/configs") + " " + shq(dir+"/secrets"))
+	sh := "#!/bin/sh\n# written by colony convert; review the notes first\nset -e\ncd \"$(dirname \"$0\")\"\n"
+	cj, _ := json_get(out, ".configs")
+	for _, c := range parse(cj, []CvItem{}) {
+		write_file(dir+"/configs/"+c.name, c.value)
+		sh = sh + "colony config set " + c.name + " < configs/" + c.name + "\n"
+	}
+	sj, _ := json_get(out, ".secrets")
+	for _, sc := range parse(sj, []CvItem{}) {
+		if with_secrets {
+			system("umask 077 && : > " + shq(dir+"/secrets/"+sc.name))
+			write_file(dir+"/secrets/"+sc.name, sc.value)
+			sh = sh + "colony secret set " + sc.name + " < secrets/" + sc.name + "\n"
+		} else {
+			sh = sh + "# printf %s \"$VALUE\" | colony secret set " + sc.name + "\n"
+		}
+	}
+	pj, _ := json_get(out, ".pods")
+	r = []string{}
+	for ix, pd := range parse(pj, []CvItem{}) {
+		raw, _ := json_get(out, ".pods["+str(ix)+"]")
+		write_file(dir+"/"+pd.name+".json", raw+"\n")
+		sh = sh + "colony apply -f " + pd.name + ".json\n"
+		r = append(r, dir+"/"+pd.name+".json")
+	}
+	write_file(dir+"/apply.sh", sh)
+	system("chmod +x " + shq(dir+"/apply.sh"))
+}
