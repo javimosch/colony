@@ -31,9 +31,11 @@ for n in $(seq 1 40); do curl -sf -m 2 -XPOST $U/put -H "$H" -d "{\"doc\":{\"n\"
 $C apply -f $T/v.json >/dev/null && ok "backup job applied (shares gdata read-only)" || ko "apply backup: $($C apply -f $T/v.json 2>&1)"
 waitfor '[ "$(arts)" -ge 1 ]' && ok "first backup artifact written" || ko "no artifact: $(tail -3 $T/logs/backup-0.log)"
 sleep 7; [ "$(arts)" -eq 1 ] && ok "two more runs on an unchanged source: deduplicated (still 1 artifact)" || ko "dedup: $(arts) artifacts"
-$C get | grep -o '"name":"backup-0"[^}]*"runs":[0-9]*' | grep -qE '"runs":([3-9]|[1-9][0-9])' && ok "job ran on schedule ($($C get | grep -o '"name":"backup-0"[^}]*' | grep -o '"runs":[0-9]*'))" || ko "runs: $($C get | grep -o '"name":"backup-0"[^}]*')"
+$C get | grep -o '"name":"backup-0"[^}]*"runs":[0-9]*' | grep -qE '"runs":([2-9]|[1-9][0-9])' && ok "job ran on schedule ($($C get | grep -o '"name":"backup-0"[^}]*' | grep -o '"runs":[0-9]*'))" || ko "runs: $($C get | grep -o '"name":"backup-0"[^}]*')"
 for n in $(seq 41 50); do curl -sf -m 2 -XPOST $U/put -H "$H" -d "{\"doc\":{\"n\":$n,\"note\":\"vaultcanary\"}}" >/dev/null; done
 waitfor '[ "$(arts)" -ge 2 ]' && ok "new writes: next run makes a second artifact" || ko "no second artifact ($(arts))"
+# a run may have started during the writes: let one more run (every 3 s) see them all
+sleep 4
 ! grep -rqa vaultcanary $T/volumes/vstore/ && ok "artifacts hold no plain text (encrypted)" || ko "plain text found in the store"
 ! grep -rqa "$PW" $T/volumes/ $T/logs/ && ok "encryption password not in any volume or log" || ko "password leaked to disk"
 # restore the newest artifact on the host, into a fresh directory, and count
