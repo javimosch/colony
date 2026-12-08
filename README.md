@@ -170,10 +170,27 @@ through the service proxy: five watchers held at once all wake about 12 ms
 after one write. If poche is killed with SIGKILL, a held watcher ends at once
 (empty reply), so a client never hangs on a dead backend.
 
-On a normal stop (SIGTERM), poche finishes held watches before it exits. colony
-sends SIGKILL 5 s after SIGTERM, so a rolling update cuts long polls after at
-most 5 s. Clients must reconnect with their last `seq`, which `/watch` is built
-for.
+When colony stops or replaces the instance (delete, rolling update), held
+watches are cut about 1 s later: colony signals the `cell` process, which tears
+the jail down without a drain period. Clients must reconnect with their last
+`seq`, which `/watch` is built for.
+
+## Example: portier + machin-idp, two services that call each other
+
+[portier](https://github.com/javimosch/portier) (SSO broker) and
+[machin-idp](https://github.com/javimosch/machin-idp) (OIDC provider) as two
+colony services ([examples/sso-idp.json](examples/sso-idp.json),
+[examples/sso-portier.json](examples/sso-portier.json)). Each has its own
+secrets and volume. portier reaches machin-idp through `COLONY_SVC_IDP`, the
+address colony gives every pod. In `tests/ex-sso.sh` a whole login runs with
+curl: portier sends the user to machin-idp, a headless login returns a code,
+portier exchanges it with machin-idp server to server, and the app receives
+the identity from a one-time code.
+
+**Start order matters.** colony sets service addresses when a pod starts and
+does not update them later. In the test, portier started before machin-idp had
+no `COLONY_SVC_IDP` until it was restarted. Apply the service a pod depends on
+first, or restart the dependent pod once the other is up.
 
 ## Feedback, update, install (M18)
 

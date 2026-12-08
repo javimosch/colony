@@ -1,0 +1,1 @@
+{"name":"portier","cmd":["/pb/portier","serve"],"binds":["/srv/sso/portier-bin:/pb:ro"],"volumes":["pdata:/data"],"env":["PORTIER_DB=/data/portier.db","PORTIER_PUBLIC_URL=https://sso.example.com"],"secrets":["PORTIER_SECRET=portier-state","PORTIER_KEK=portier-kek"],"net":"host","expose":8797,"mem":"128M","ready":["sh","-c","curl -s -m 1 -o /dev/null http://127.0.0.1:$PORT/"]}

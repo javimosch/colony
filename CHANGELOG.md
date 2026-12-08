@@ -2,10 +2,17 @@
 
 ## Unreleased
 
+- Example: portier + machin-idp, two services that call each other
+  (`examples/sso-*.json`, `tests/ex-sso.sh`): full OIDC login with curl,
+  token exchange pod-to-pod through `COLONY_SVC_IDP`, and the start-order rule.
+- Docs: the app is PID 1 in its jail, so a SIGTERM sent to it directly is
+  ignored unless it handles it; colony stops tear the jail down in ~1 s with
+  no drain period. Corrected the poche section, which claimed a drain.
+
 - Example: poche as a colony service (`examples/poche.json`,
   `tests/ex-poche.sh`): five long-poll watchers held through the service
   proxy, woken by one write; a SIGKILLed backend ends held client
-  connections at once.
+  connections at once, and a colony stop cuts them within about 1 s.
 
 - Example: vigie as a colony service (`examples/vigie.json`,
   `tests/ex-vigie.sh`): secret, volume, 300-event parallel burst. Documents a

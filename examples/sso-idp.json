@@ -1,0 +1,1 @@
+{"name":"idp","cmd":["/ib/machin-idp","serve"],"binds":["/srv/sso/idp-bin:/ib:ro"],"volumes":["idpdata:/data"],"env":["IDP_DB=/data/idp.db","IDP_PUBLIC_URL=https://idp.example.com"],"secrets":["IDP_ED25519_SEED=idp-seed"],"net":"host","expose":8798,"mem":"128M","ready":["sh","-c","curl -sf -m 1 http://127.0.0.1:$PORT/.well-known/openid-configuration"]}
