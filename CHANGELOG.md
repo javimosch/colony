@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- `kind: stateful` (StatefulSet): ordered start, a volume per replica,
+  per-replica addresses in `/colony/services.env`.
+- `kind: daemon` (DaemonSet): one instance per Ready node matching
+  `node_selector`, node-local volumes.
+- `convert` maps StatefulSets (volumeClaimTemplates per replica) and
+  DaemonSets to these kinds.
+
 ## v1.7.0 (2026-12-08) — startup probes, cpu requests
 
 - Startup probes: `startup` and `startup_timeout_ms`; liveness and readiness

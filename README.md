@@ -470,6 +470,28 @@ cap only holds where the cpu cgroup controller is delegated to the node's user
 (often only `memory pids` are): otherwise cell warns and the pod runs
 uncapped, still counted by the scheduler. spore pods get scheduling only.
 
+## Stateful and daemon pods
+
+`"kind": "stateful"` is colony's StatefulSet:
+- **Stable names:** replicas are `db-0`, `db-1`, ... and scale-down removes the
+  highest first.
+- **Ordered start:** `db-1` starts (and in a cluster, is placed) only once
+  `db-0` is Running and ready. Until then its reason says what it waits for.
+- **A volume per replica:** `"volumes": ["data:/data"]` gives `db-0` the volume
+  `data-db-0`, pinned to the node it first ran on, as Kubernetes names it.
+  Volumes stay after scale-down.
+- **Each replica's address:** besides `COLONY_SVC_DB`, `/colony/services.env`
+  has `COLONY_SVC_DB_0=host:port` for every running replica (with `expose`).
+
+`"kind": "daemon"` is colony's DaemonSet: one instance on every Ready,
+uncordoned node matching `node_selector`, named `agent-<node>`; `replicas` is
+ignored. A node that joins gets one; a cordoned or lost node's instance goes
+away. Its volumes are per instance (`cache-agent-n1`), so each stays on its
+node. With the local agent there is one instance, `agent-local`.
+
+`convert` maps StatefulSets (with `volumeClaimTemplates`) and DaemonSets to
+these.
+
 ## Jobs (M7)
 
 ```json

@@ -128,6 +128,13 @@ func svc_env_name(n) (r) {
 func sync_services(svcs, host, started) {
 	envs := ""
 	for _, sv := range svcs {
+		if sv.port == 0 {
+			// a stateful replica: its own address, no shared listener
+			if len(sv.backends) > 0 {
+				envs = envs + svc_env_name(sv.name) + "=" + sv.backends[0] + "\n"
+			}
+			continue
+		}
 		envs = envs + svc_env_name(sv.name) + "=" + host + ":" + str(sv.port) + "\n"
 	}
 	if read_file(home()+"/svcenv") != envs {
@@ -137,7 +144,7 @@ func sync_services(svcs, host, started) {
 	// name each service after its pod (name and name.colony -> the node's host)
 	hl := ""
 	for _, sv := range svcs {
-		if sv.name != "localhost" {
+		if sv.port > 0 && sv.name != "localhost" {
 			hl = hl + host + " " + sv.name + " " + sv.name + ".colony\n"
 		}
 	}
@@ -149,6 +156,9 @@ func sync_services(svcs, host, started) {
 		write_file(home()+"/view/hosts", hl)
 	}
 	for _, sv := range svcs {
+		if sv.port == 0 {
+			continue
+		}
 		write_file(svc_file(sv.port), join(sv.backends, "\n")+"\n")
 		if sv.mode == "http" {
 			write_file(svc_file(sv.port)+".mode", "http")

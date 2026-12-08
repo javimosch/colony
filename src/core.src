@@ -249,8 +249,8 @@ func check_pod(raw) (r) {
 	if p.oci != "" && len(p.volumes) > 4 {
 		return "an oci pod has at most four volumes (its VM has four disk slots)"
 	}
-	if p.oci != "" && len(p.volumes) > 0 && p.replicas > 1 {
-		return "an oci pod with volumes runs one replica (each disk is locked by its VM)"
+	if p.oci != "" && len(p.volumes) > 0 && p.replicas > 1 && p.kind != "stateful" {
+		return "an oci pod with volumes runs one replica (each disk is locked by its VM); kind stateful gives each replica its own"
 	}
 	if p.cpu != "" && cpu_milli(p.cpu) <= 0 {
 		return "cpu is cores: 0.5, 2 or 500m"
@@ -337,8 +337,8 @@ func check_pod(raw) (r) {
 	if len(p.files) > 0 && p.runtime == "spore" && p.oci == "" {
 		return "runtime spore supports files only with oci"
 	}
-	if p.kind != "" && p.kind != "service" && p.kind != "job" {
-		return "kind must be service|job"
+	if p.kind != "" && p.kind != "service" && p.kind != "job" && p.kind != "stateful" && p.kind != "daemon" {
+		return "kind must be service|job|stateful|daemon"
 	}
 	if p.kind == "job" && p.expose > 0 {
 		return "a job cannot expose a port"
@@ -400,8 +400,22 @@ func load_pods_in(dir) (r) {
 
 // desired instances of a pod set, in stable order
 func expand(pods) (r) {
+	return expand_on(pods, []NodeStatus{NodeStatus{name: "local", addr: "", at: 0, mem_capacity: 0, cpu_capacity: 0, labels: []string{}, api_port: 0, instances: []Inst{}}})
+}
+
+// kind daemon: one instance per given node that matches node_selector,
+// named pod-<node>; the local agent passes one node, "local"
+func expand_on(pods, nodes) (r) {
 	out := []Assign{}
 	for _, p := range pods {
+		if p.kind == "daemon" {
+			for _, n := range nodes {
+				if n.name == "local" || selector_ok(p.node_selector, n.labels) {
+					out = append(out, Assign{inst: p.name + "-" + n.name, pod: p})
+				}
+			}
+			continue
+		}
 		for _, i := range upto(p.replicas) {
 			out = append(out, Assign{inst: p.name + "-" + str(i), pod: p})
 		}
@@ -461,7 +475,7 @@ func start(p, inst) (r) {
 	}
 	for _, v := range p.volumes {
 		vp := split(v, ":")
-		vd := home() + "/volumes/" + vp[0]
+		vd := home() + "/volumes/" + vol_name(p, inst, v)
 		mkdir(home() + "/volumes")
 		mkdir(vd)
 		mode := "rw"
@@ -703,6 +717,11 @@ func reconcile_list(want) (r) {
 			}
 			continue
 		}
+		prev := stateful_prev(p, inst)
+		if prev != "" && has(keep, prev) && !(alive(read_int(runf(prev, "pid"))) && file_size(runf(prev, "ready")) >= 0) {
+			write_file(runf(inst, "reason"), "waiting for "+prev+" to be Running and ready")
+			continue
+		}
 		restarts := read_int(runf(inst, "restarts"))
 		if p.kind == "job" && read_file(runf(inst, "pod")) != "" {
 			if !job_should_run(p, inst, now) {
@@ -795,6 +814,16 @@ func rollout_json(insts, pods, name) (r) {
 	if want == "" {
 		return ""
 	}
+	for _, p := range pods {
+		if p.name == name && p.kind == "daemon" {
+			desired = 0
+			for _, i := range insts {
+				if i.pod == name {
+					desired = desired + 1
+				}
+			}
+		}
+	}
 	updated := 0
 	running := 0
 	for _, i := range insts {
@@ -824,6 +853,14 @@ func services_of(pods, insts) (r) {
 				}
 			}
 			out = append(out, Svc{name: p.name, port: p.expose, backends: b, mode: p.expose_mode})
+			if p.kind == "stateful" {
+				// each replica's own address (port 0: no listener, a direct entry)
+				for _, i := range insts {
+					if i.pod == p.name && i.state == "Running" && i.port > 0 && i.addr != "" {
+						out = append(out, Svc{name: i.name, port: 0, backends: []string{i.addr + ":" + str(i.port)}, mode: ""})
+					}
+				}
+			}
 		}
 	}
 	return out
@@ -1291,7 +1328,7 @@ func start_spore(p, inst) (r) {
 		if initrd == "" {
 			return -1
 		}
-		disks := oci_volume_disks(p)
+		disks := oci_volume_disks(p, inst)
 		if len(disks) != len(p.volumes) {
 			return -1
 		}
@@ -1378,11 +1415,37 @@ func vol_digest(p) (r) {
 	return "|v" + json(p.volumes)
 }
 
-func vol_names(p) (r) {
+// a volume's name on disk; kind stateful gives every replica its own (data-web-0)
+func vol_name(p, inst, v) (r) {
+	n := split(v, ":")[0]
+	if p.kind == "stateful" || p.kind == "daemon" {
+		return n + "-" + inst
+	}
+	return n
+}
+
+func vol_names(p, inst) (r) {
 	r = []string{}
 	for _, v := range p.volumes {
-		r = append(r, split(v, ":")[0])
+		r = append(r, vol_name(p, inst, v))
 	}
+}
+
+// replica index of an instance (web-2 -> 2)
+func inst_index(p, inst) (r) {
+	return parse_int(substr(inst, len(p.name)+1, len(inst)))
+}
+
+// the stateful predecessor that must be Running and ready first, or ""
+func stateful_prev(p, inst) (r) {
+	if p.kind != "stateful" {
+		return ""
+	}
+	i := inst_index(p, inst)
+	if i <= 0 {
+		return ""
+	}
+	return p.name + "-" + str(i-1)
 }
 
 func cell_has_cpu() (r) {

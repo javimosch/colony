@@ -195,12 +195,13 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 			reps = parse_int(yv(m, base, "spec.replicas"))
 		}
 		if kind == "StatefulSet" {
-			cv_note(acc, what, "StatefulSet: replicas have no stable identity (name-0, name-1 ...) or own storage in colony")
+			// stable names (name-0 ...), ordered start, a volume per replica
+			f = f + ",\"kind\":\"stateful\""
 		}
 	}
 	if kind == "DaemonSet" {
-		f = f + ",\"max_per_node\":1"
-		cv_note(acc, what, "DaemonSet: colony has no one-per-node mode; replicas 1 with max_per_node 1, raise replicas to the node count")
+		// one instance per Ready node matching node_selector
+		f = f + ",\"kind\":\"daemon\""
 	}
 	if kind == "Job" || kind == "CronJob" {
 		f = f + ",\"kind\":\"job\""
@@ -395,8 +396,13 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 			mode = ":ro"
 		}
 		if vp == "" && contains("\n"+vct, "\n"+vn+"\n") {
-			vols = append(vols, k_name(name+"-"+vn)+":"+cv_top(mpath, vn, what, acc)+mode)
-			if reps > 1 {
+			if kind == "StatefulSet" {
+				// colony names it vn-<instance>: data-web-0, as Kubernetes does
+				vols = append(vols, k_name(vn)+":"+cv_top(mpath, vn, what, acc)+mode)
+			} else {
+				vols = append(vols, k_name(name+"-"+vn)+":"+cv_top(mpath, vn, what, acc)+mode)
+			}
+			if reps > 1 && kind != "StatefulSet" {
 				cv_note(acc, what, "volumeClaimTemplate "+vn+": one volume shared by all replicas, on one node (k8s gives each replica its own)")
 			}
 		} else if vp == "" {

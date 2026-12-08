@@ -16,7 +16,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 - **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
 - **Sidecars:** each sidecar becomes its own pod.
 
-## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0
+## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% now
 
 | Kubernetes feature | colony at v1.5.0 (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
@@ -30,10 +30,10 @@ still no Kubernetes API. Converted pods usually need small changes:
 | CPU / memory limits | memory and cpu requests scheduled against node capacity; memory capped; cpu capped (`cpu.max`) only where the cgroup cpu controller is delegated, not in spore VMs | ~55% (40%) |
 | Ops | events, remote logs, Prometheus `/metrics`, TLS + node join tokens, export/import; one control-plane server, no HA, no RBAC, no namespaces | ~40% |
 | Networking (Services, DNS, Ingress) | TCP port on every node (like NodePort); service names in /etc/hosts, live `/colony/services.env`, `expose_mode: http` with the real client IP; no cluster IPs, no pod network, no network policies, no Ingress | ~40% (20%) |
-| StatefulSet | volumes pinned to a node; no stable per-replica names, ordered starts, or a volume per replica | ~30% |
+| StatefulSet | `kind: stateful`: stable names (name-0 ...), ordered start (each waits for the previous to be Running and ready), a volume per replica (data-name-0, pinned to its node), each replica's address in `/colony/services.env`; no per-replica DNS name, no partitioned rollouts, no PersistentVolumes | ~70% (30%) |
 | Volumes | host binds, node-pinned named volumes (directories, or ext4 disks for `oci` pods, up to four per VM), config/secret files; no PersistentVolumes or storage drivers, no replication | ~40% (25%) |
 | kubectl, YAML/Helm, CRDs, operators | `colony convert` (YAML in, one way); no kubectl, no CRDs or operators | ~15% (0%) |
-| DaemonSet | approximated with replicas + `max_per_node` | ~10% |
+| DaemonSet | `kind: daemon`: one instance per Ready node matching `node_selector`, named name-<node>, node-local volumes; a joining node gets one, a cordoned node loses it; no tolerations or update strategy | ~70% (10%) |
 
 The estimate before the work was 55–60%. v1.4.0 came out at about 50%,
 because an `oci` pod could not have volumes, secrets or files. In v1.5.0
@@ -43,7 +43,8 @@ about 55%. In v1.6.0, private registries and up to four volumes per image
 pod raised the images and volumes rows. The overall estimate is about 57%:
 two rows are a small part of the whole. In v1.7.0, startup probes and cpu
 requests (scheduled, and capped where the host allows) raised the probes and
-limits rows: about 59%.
+limits rows: about 59%. After v1.7.0, `kind: stateful` and `kind: daemon`
+took the StatefulSet and DaemonSet rows to about 70% each: about 65%.
 
 ## What the examples show
 
@@ -83,8 +84,9 @@ Roughly by impact:
 - **Kubernetes API:** none, so no kubectl, CRDs or operators. This is a
   deliberate non-goal.
 - **High availability:** one control-plane server; no namespaces and no RBAC.
-- **Workload details:** StatefulSet identity and per-replica storage, true
-  DaemonSets. (CPU requests and a startup probe are done in v1.7.0; a
-  cpu cap needs the cgroup cpu controller delegated on the node.)
+- **Workload details:** per-replica DNS names and partitioned rollouts for
+  stateful pods; tolerations for daemons. (StatefulSet and DaemonSet modes
+  are done after v1.7.0; CPU requests and a startup probe in v1.7.0; a cpu
+  cap needs the cgroup cpu controller delegated on the node.)
 
 Private registries and up to four volumes per image pod are done in v1.6.0.

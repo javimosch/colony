@@ -46,7 +46,7 @@ func sched_reason(inst, why) {
 func schedule() (r) {
 	moves := 0
 	now := now_ms()
-	want := expand(load_pods_in(sdir() + "/pods"))
+	want := expand_on(load_pods_in(sdir()+"/pods"), daemon_nodes())
 	keep := make(map[string]int)
 	for _, a := range want {
 		keep[a.inst] = 1
@@ -93,10 +93,38 @@ func schedule() (r) {
 			usedc[cur] = usedc[cur] + cpu_milli(a.pod.cpu)
 		}
 	}
+	upready := make(map[string]int)
+	for _, ci := range cluster_view() {
+		if ci.state == "Running" && ci.ready {
+			upready[ci.name] = 1
+		}
+	}
 	for _, a := range want {
 		cur := trim(read_file(sdir() + "/assign/" + a.inst))
 		if cur != "" && has(load, cur) {
 			sched_reason(a.inst, "")
+			continue
+		}
+		if a.pod.kind == "daemon" {
+			// a daemon instance belongs to its node, whatever the load
+			dn := substr(a.inst, len(a.pod.name)+1, len(a.inst))
+			if !has(load, dn) {
+				sched_reason(a.inst, "node "+dn+" is not Ready")
+				continue
+			}
+			sched_reason(a.inst, "")
+			write_file(sdir()+"/assign/"+a.inst, dn)
+			emit_event(sdir(), "Normal", "Scheduled", a.inst, "placed on "+dn+" (daemon)")
+			load[dn] = load[dn] + 1
+			used[dn] = used[dn] + mem_bytes(a.pod.mem)
+			usedc[dn] = usedc[dn] + cpu_milli(a.pod.cpu)
+			moves = moves + 1
+			continue
+		}
+		// stateful: replica i is placed once replica i-1 runs and is ready
+		prev := stateful_prev(a.pod, a.inst)
+		if prev != "" && !has(upready, prev) {
+			sched_reason(a.inst, "waiting for "+prev+" to be Running and ready")
 			continue
 		}
 		if len(live) == 0 {
@@ -106,7 +134,7 @@ func schedule() (r) {
 		// a volume lives on the node it was first placed on: pin there, never move
 		pin := ""
 		pinwhy := ""
-		for _, vn := range vol_names(a.pod) {
+		for _, vn := range vol_names(a.pod, a.inst) {
 			vh := trim(read_file(sdir() + "/volumes/" + vn))
 			if vh != "" && pin != "" && vh != pin {
 				pinwhy = "volumes of this pod live on different nodes (" + pin + ", " + vh + ")"
@@ -159,7 +187,7 @@ func schedule() (r) {
 			continue
 		}
 		sched_reason(a.inst, "")
-		for _, vn := range vol_names(a.pod) {
+		for _, vn := range vol_names(a.pod, a.inst) {
 			if trim(read_file(sdir()+"/volumes/"+vn)) == "" {
 				write_file(sdir()+"/volumes/"+vn, best)
 				emit_event(sdir(), "Normal", "VolumeBound", vn, "volume lives on "+best+" from now on")
@@ -236,7 +264,7 @@ func cluster_view() (r) {
 		}
 	}
 	out := []Inst{}
-	for _, a := range expand(load_pods_in(sdir() + "/pods")) {
+	for _, a := range expand_on(load_pods_in(sdir()+"/pods"), daemon_nodes()) {
 		node := trim(read_file(sdir() + "/assign/" + a.inst))
 		i := Inst{name: a.inst, pod: a.pod.name, node: node, state: "Pending", reason: trim(read_file(sdir() + "/reason/" + a.inst))}
 		if has(seen, a.inst) {
@@ -518,7 +546,7 @@ func handle(req) (r) {
 		write_file(sdir()+"/nodes/"+n.name+".json", json(n))
 		mine := []Assign{}
 		pods := load_pods_in(sdir() + "/pods")
-		for _, a := range expand(pods) {
+		for _, a := range expand_on(pods, daemon_nodes()) {
 			if trim(read_file(sdir()+"/assign/"+a.inst)) == n.name {
 				mine = append(mine, a)
 			}
@@ -761,4 +789,15 @@ func import_json(body) (r) {
 	}
 	emit_event(sdir(), "Normal", "Imported", "cluster", str(len(e.pods))+" pods, "+str(len(e.secrets))+" secrets")
 	return ""
+}
+
+// nodes that get daemon instances: Ready and not cordoned
+func daemon_nodes() (r) {
+	now := now_ms()
+	r = []NodeStatus{}
+	for _, n := range load_nodes() {
+		if node_live(n, now) && file_size(sdir()+"/cordon/"+n.name) < 0 {
+			r = append(r, n)
+		}
+	}
 }

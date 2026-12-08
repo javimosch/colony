@@ -482,7 +482,7 @@ func oci_guest_initrd(p, inst) (r) {
 
 // volumes/NAME.img: one ext4 disk per volume, made once (sparse); in the
 // pod's order. Fewer paths than volumes means a disk could not be made.
-func oci_volume_disks(p) (r) {
+func oci_volume_disks(p, inst) (r) {
 	r = []string{}
 	mkdir(home() + "/volumes")
 	mib := p.volume_mib
@@ -490,7 +490,7 @@ func oci_volume_disks(p) (r) {
 		mib = 1024
 	}
 	for _, v := range p.volumes {
-		img := home() + "/volumes/" + split(v, ":")[0] + ".img"
+		img := home() + "/volumes/" + vol_name(p, inst, v) + ".img"
 		if file_size(img) <= 0 {
 			code, _, _ := exec("umask 077 && truncate -s " + str(mib) + "M " + shq(img+".new") + " && mkfs.ext4 -q -F -I 256 -E root_owner=0:0 " + shq(img+".new") + " 2>/dev/null && mv " + shq(img+".new") + " " + shq(img))
 			if code != 0 {
