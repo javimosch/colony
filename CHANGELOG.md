@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `kubectl exec` (WebSocket, no TTY), through `cell exec` on the node. Needs
+  cell with `cell exec`.
 - `kubectl rollout history` and `rollout undo`: Deployment revisions as
   ReplicaSets.
 - Fix: `cordon` moved a node's running instances away, like a drain. A

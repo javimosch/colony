@@ -1,0 +1,321 @@
+// kexec.src — kubectl exec.
+//
+// kubectl speaks WebSocket (v5.channel.k8s.io, or v4): each binary message
+// starts with a channel byte, 0 stdin, 1 stdout, 2 stderr, 3 a final Status,
+// 4 resize, 255 close (v5: "this channel is done"). The server bridges it to
+// the node that runs the pod. Server and node talk in frames of
+// [channel byte][4-byte big-endian length][data] over one connection to the
+// node API, after a fixed 13-byte greeting from the node. The node runs
+// `cell exec PID -- cmd` with stdin+stdout, stderr and the exit code on three
+// loopback connections that the command's bash wrapper dials back, each
+// opened with a one-time token so no other local process can take its place.
+// There is no TTY: -t is accepted and ignored.
+
+var kx_greet = "COLONY-EXEC1\n"
+
+func kx_byte(n) (b) {
+	return from_hex(ws_hex2(n))
+}
+
+func kx_frame(ch, data) (f) {
+	n := len(data)
+	h := bytes_concat(kx_byte(ch), kx_byte((n>>24)&255))
+	h = bytes_concat(h, kx_byte((n>>16)&255))
+	h = bytes_concat(h, kx_byte((n>>8)&255))
+	h = bytes_concat(h, kx_byte(n&255))
+	return bytes_concat(h, data)
+}
+
+// one frame: (channel, data, ok)
+func kx_read(fd) (ch, data, ok) {
+	h := read_bytes_exact(fd, 5)
+	if len(h) != 5 {
+		return 0, bytes(""), false
+	}
+	n := (byte_at(h, 1) << 24) | (byte_at(h, 2) << 16) | (byte_at(h, 3) << 8) | byte_at(h, 4)
+	if n > 16777216 {
+		return 0, bytes(""), false
+	}
+	if n == 0 {
+		return byte_at(h, 0), bytes(""), true
+	}
+	d := read_bytes_exact(fd, n)
+	if len(d) != n {
+		return 0, bytes(""), false
+	}
+	return byte_at(h, 0), d, true
+}
+
+// ---- node side ----
+
+func kx_listen() (fd, port) {
+	k := 0
+	for k < 50 {
+		p := 30000 + (parse_int(bytes_to_hexnum(rand_bytes(2))) % 30000)
+		s := listen_on("127.0.0.1", p)
+		if s >= 0 {
+			return s, p
+		}
+		k = k + 1
+	}
+	return -1, 0
+}
+
+func bytes_to_hexnum(b) (r) {
+	return str(byte_at(b, 0)*256 + byte_at(b, 1))
+}
+
+// copy a loopback connection into frames of one channel
+func kx_out(src, conn, ch, fin) {
+	for {
+		d, why := sock_read(src)
+		if why != "" || len(d) == 0 {
+			break
+		}
+		if write_bytes(conn, kx_frame(ch, d)) < 0 {
+			break
+		}
+	}
+	fin <- 1
+}
+
+// frames from the server: stdin until channel 255 or the end
+func kx_in(conn, dst) {
+	for {
+		ch, d, ok := kx_read(conn)
+		if !ok || ch == 255 {
+			break
+		}
+		if ch == 0 && len(d) > 0 {
+			if write_bytes(dst, d) < 0 {
+				break
+			}
+		}
+	}
+	sock_shutdown(dst, "write")
+}
+
+func node_exec(conn, pid, argv, stdin) {
+	write(conn, kx_greet)
+	ls, port := kx_listen()
+	if ls < 0 {
+		write_bytes(conn, kx_frame(3, bytes("125")))
+		close(conn)
+		return
+	}
+	tok := to_hex(rand_bytes(16))
+	words := []string{}
+	for _, a := range argv {
+		words = append(words, shq(a))
+	}
+	t := "/dev/tcp/127.0.0.1/" + str(port)
+	sh := close_fds_sh() + "; exec 3<>" + t + " && printf '%s1' " + tok + " >&3 && exec 4<>" + t + " && printf '%s2' " + tok + " >&4 && exec 5<>" + t + " && printf '%s3' " + tok + " >&5 && { cell exec " + str(pid) + " -- " + join(words, " ") + " <&3 >&3 2>&4 3>&- 4>&- 5>&-; echo $? >&5; }"
+	system("bash -c " + shq(sh) + " </dev/null >/dev/null 2>&1 &")
+	fds := []int{-1, -1, -1}
+	got := 0
+	tries := 0
+	for got < 3 && tries < 6 {
+		c := accept(ls)
+		tries = tries + 1
+		if c < 0 {
+			break
+		}
+		hello := bytes_str(read_bytes_exact(c, 33))
+		if len(hello) == 33 && substr(hello, 0, 32) == tok {
+			k := parse_int(substr(hello, 32, 33)) - 1
+			if k >= 0 && k < 3 && fds[k] < 0 {
+				fds[k] = c
+				got = got + 1
+				continue
+			}
+		}
+		close(c)
+	}
+	close(ls)
+	if got < 3 {
+		for _, f := range fds {
+			if f >= 0 {
+				close(f)
+			}
+		}
+		write_bytes(conn, kx_frame(3, bytes("125")))
+		close(conn)
+		return
+	}
+	if stdin {
+		go kx_in(conn, fds[0])
+	} else {
+		sock_shutdown(fds[0], "write")
+	}
+	fin := make(chan int)
+	go kx_out(fds[0], conn, 1, fin)
+	go kx_out(fds[1], conn, 2, fin)
+	n := <-fin
+	n = n + <-fin
+	rc := ""
+	for {
+		d, why := sock_read(fds[2])
+		if why != "" || len(d) == 0 {
+			break
+		}
+		rc = rc + bytes_str(d)
+	}
+	rc = trim(rc)
+	if rc == "" {
+		rc = "137"
+	}
+	write_bytes(conn, kx_frame(3, bytes(rc)))
+	for _, f := range fds {
+		close(f)
+	}
+	close(conn)
+}
+
+// the node API route: GET /v1/exec/INST?cmd=JSON-ARRAY&stdin=1
+func node_exec_route(req) (r) {
+	inst := param(path_of(req.path), "/v1/exec/")
+	if !valid_name(inst) {
+		return jerr("400 Bad Request", "bad instance name")
+	}
+	pid := read_int(runf(inst, "pid"))
+	if pid <= 1 || !alive(pid) {
+		return jerr("404 Not Found", "instance "+inst+" is not running on this node")
+	}
+	if file_size(runf(inst, "status")) < 0 && file_size(runf(inst, "ready")) < 0 {
+		return jerr("404 Not Found", "instance "+inst+" is not running on this node")
+	}
+	argv := parse(url_decode(query(req, "cmd")), []string{})
+	if len(argv) == 0 {
+		return jerr("400 Bad Request", "cmd is a JSON array of strings")
+	}
+	stdin := query(req, "stdin") == "1"
+	return hijack(func(conn) {
+		node_exec(conn, pid, argv, stdin)
+	})
+}
+
+// ---- server side ----
+
+// every value of a repeated query parameter, decoded
+func kx_query_all(req, key) (r) {
+	r = []string{}
+	q := ""
+	i := index(req.path, "?")
+	if i >= 0 {
+		q = substr(req.path, i+1, len(req.path))
+	}
+	for _, kv := range split(q, "&") {
+		if has_prefix(kv, key+"=") {
+			r = append(r, url_decode(replace(substr(kv, len(key)+1, len(kv)), "+", " ")))
+		}
+	}
+	return r
+}
+
+func kx_status(rc, cmd) (r) {
+	if rc == "0" {
+		return "{\"metadata\":{},\"status\":\"Success\"}"
+	}
+	if rc == "125" {
+		return "{\"metadata\":{},\"status\":\"Failure\",\"message\":\"cannot enter the pod\",\"reason\":\"InternalError\"}"
+	}
+	return "{\"metadata\":{},\"status\":\"Failure\",\"message\":" + json_quote("command terminated with non-zero exit code: error executing command "+json(cmd)+", exit code "+rc) + ",\"reason\":\"NonZeroExitCode\",\"details\":{\"causes\":[{\"reason\":\"ExitCode\",\"message\":" + json_quote(rc) + "}]}}"
+}
+
+// kubectl exec: POST or GET .../namespaces/NS/pods/NAME/exec, upgraded
+func kube_exec(req, ns, name) (r) {
+	if len(kube_pods(ns, name)) != 1 {
+		return kube_status(404, "Not Found", "pods \""+name+"\" not found")
+	}
+	if is_ws_request(req) != 1 {
+		return kube_status(400, "BadRequest", "exec needs a WebSocket upgrade (kubectl 1.30 or later)")
+	}
+	proto := ""
+	for _, p := range split(header(req, "sec-websocket-protocol"), ",") {
+		p = trim(p)
+		if proto == "" && (p == "v5.channel.k8s.io" || p == "v4.channel.k8s.io") {
+			proto = p
+		}
+	}
+	if proto == "" {
+		return kube_status(400, "BadRequest", "exec speaks v5.channel.k8s.io or v4.channel.k8s.io")
+	}
+	cmd := kx_query_all(req, "command")
+	if len(cmd) == 0 {
+		return kube_status(400, "BadRequest", "no command")
+	}
+	nm := trim(read_file(sdir() + "/assign/" + name))
+	n := parse(read_file(sdir()+"/nodes/"+nm+".json"), NodeStatus{})
+	if nm == "" || n.api_port <= 0 {
+		return kube_status(404, "Not Found", "pod "+name+" is not placed on a node")
+	}
+	stdin := "0"
+	if query(req, "stdin") == "true" || query(req, "stdin") == "1" {
+		stdin = "1"
+	}
+	key := header(req, "sec-websocket-key")
+	return hijack(func(conn) {
+		nd := dial(n.addr, n.api_port)
+		ok := nd >= 0
+		if ok {
+			write(nd, "GET /v1/exec/"+name+"?stdin="+stdin+"&cmd="+url_encode(json(cmd))+" HTTP/1.1\r\nHost: node\r\nAuthorization: Bearer "+node_token_for(nm)+"\r\nConnection: close\r\n\r\n")
+			ok = bytes_str(read_bytes_exact(nd, len(kx_greet))) == kx_greet
+		}
+		write(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+ws_accept(key)+"\r\nSec-WebSocket-Protocol: "+proto+"\r\n\r\n")
+		if !ok {
+			ws_send_bytes(conn, bytes_concat(kx_byte(3), bytes(kx_status("125", cmd))))
+			ws_send_close(conn)
+			if nd >= 0 {
+				close(nd)
+			}
+			close(conn)
+			return
+		}
+		go kx_from_kubectl(ws_conn_server(conn), nd)
+		rc := "137"
+		for {
+			ch, d, got := kx_read(nd)
+			if !got {
+				break
+			}
+			if ch == 3 {
+				rc = trim(bytes_str(d))
+				break
+			}
+			if ws_send_bytes(conn, bytes_concat(kx_byte(ch), d)) < 0 {
+				break
+			}
+		}
+		ws_send_bytes(conn, bytes_concat(kx_byte(3), bytes(kx_status(rc, cmd))))
+		ws_send_close(conn)
+		close(nd)
+		close(conn)
+	})
+}
+
+func ws_conn_server(fd) (c) {
+	return WSConn{fd: fd, server: 1, dead: []int{0}}
+}
+
+// kubectl -> node: stdin data, and the end of stdin
+func kx_from_kubectl(c, nd) {
+	for {
+		op, d, ok := ws_next_message(c)
+		if ok != 1 {
+			break
+		}
+		if op != 2 || len(d) == 0 {
+			continue
+		}
+		ch := byte_at(d, 0)
+		if ch == 0 && len(d) > 1 {
+			if write_bytes(nd, kx_frame(0, bytes_sub(d, 1, len(d)))) < 0 {
+				break
+			}
+		}
+		if ch == 255 && len(d) > 1 && byte_at(d, 1) == 0 {
+			write_bytes(nd, kx_frame(255, bytes("")))
+		}
+	}
+	write_bytes(nd, kx_frame(255, bytes("")))
+}

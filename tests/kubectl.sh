@@ -64,5 +64,7 @@ kubectl get deploy web 2>&1 | grep -q "^web *3/3" && ok "kubectl get deploy: REA
 kubectl set image deploy/web web=x2 >/dev/null 2>&1 || kubectl patch deploy web -p '{"spec":{"template":{"spec":{"containers":[{"name":"web","image":"x2"}]}}}}' >/dev/null 2>&1
 kubectl rollout history deploy/web 2>&1 | grep -c "^[0-9]" | grep -q "^[2-9]" && ok "kubectl rollout history lists revisions" || ko "history: $(kubectl rollout history deploy/web 2>&1)"
 o=$(kubectl rollout undo deploy/web 2>&1); echo "$o" | grep -q "rolled back" && [ "$(kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}')" = x ] && ok "kubectl rollout undo" || ko "undo: $o image=$(kubectl get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}')"
+o=$(kubectl exec web-0 -- sh -c 'echo in $(hostname); exit 4' 2>&1); rc=$?; [ "$rc" = 4 ] && echo "$o" | grep -q "in web-0" && ok "kubectl exec: output and exit code 4" || ko "exec: rc=$rc $o"
+[ "$(echo piped | kubectl exec -i web-0 -- cat 2>&1)" = piped ] && ok "kubectl exec -i (stdin)" || ko "exec -i: $(echo piped | kubectl exec -i web-0 -- cat 2>&1)"
 o=$(kubectl delete -f $T/app.yaml 2>&1); echo "$o" | grep -q 'deployment.apps "web" deleted' && waitfor '[ "$(n)" -eq 0 ]' && ok "kubectl delete -f: pods gone" || ko "delete: $o"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

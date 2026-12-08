@@ -215,6 +215,13 @@ func kube_handle(req, scoped) (r) {
 	if has_suffix(wp, "/") && len(wp) > 1 {
 		wp = substr(wp, 0, len(wp)-1)
 	}
+	xp := split(wp, "/")
+	if len(xp) == 8 && index(wp, "/api/v1/namespaces/") == 0 && xp[5] == "pods" && xp[7] == "exec" && (req.method == "GET" || req.method == "POST") {
+		if scoped != "" && xp[4] != scoped {
+			return kube_status(403, "Forbidden", "this token sees only namespace "+scoped)
+		}
+		return kube_exec(req, xp[4], xp[6])
+	}
 	wr := kube_write_route(req, scoped, wp)
 	if wr.status != "" {
 		return wr

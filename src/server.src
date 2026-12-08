@@ -427,6 +427,9 @@ func handle(req) (r) {
 		if ac.name == "" {
 			return jerr("401 Unauthorized", "missing or wrong bearer token")
 		}
+		if ac.role != "edit" && (has_suffix(path_of(req.path), "/exec") || has_suffix(path_of(req.path), "/portforward")) {
+			return kube_status(403, "Forbidden", "role view cannot exec into or forward to pods")
+		}
 		kr := kube_handle(req, ac.namespace)
 		if kr.status != "" {
 			return kr
@@ -1144,6 +1147,9 @@ func node_handle(req) (r) {
 			})
 		}
 		return jerr("404 Not Found", "no packed volume "+vn)
+	}
+	if req.method == "GET" && index(req.path, "/v1/exec/") == 0 {
+		return node_exec_route(req)
 	}
 	if req.method == "GET" && index(req.path, "/v1/logs/") == 0 {
 		inst := param(path_of(req.path), "/v1/logs/")

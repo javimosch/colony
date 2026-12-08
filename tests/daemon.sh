@@ -29,7 +29,7 @@ waitfor '[ -f $T/n1/volumes/cache-agent-n1/here ] && [ -f $T/n2/volumes/cache-ag
 waitfor '[ "$(running edge-)" -eq 1 ]' && st edge-n1 | grep -q Running && [ -z "$(st edge-n2)" ] && ok "node_selector: only the matching node" || ko "selector: $($C get)"
 COLONY_HOME=$T/n3 $C node --name n3 --interval 100 2>/dev/null & PIDS="$PIDS $!"
 waitfor 'st agent-n3 | grep -q "\"node\":\"n3\"[^}]*Running\|Running[^}]*\"node\":\"n3\""' || waitfor 'st agent-n3 | grep -q Running'
-st agent-n3 | grep -q Running && ok "a joining node gets an instance" || ko "join: $(st agent-n3)"
+waitfor 'st agent-n3 | grep -q Running' && ok "a joining node gets an instance" || ko "join: $(st agent-n3)"
 $C cordon n2 >/dev/null 2>&1 || curl -s -X POST -H "Authorization: Bearer $COLONY_TOKEN" $COLONY_SERVER/v1/nodes/n2/cordon >/dev/null
 waitfor '[ -z "$(st agent-n2)" ]' && ok "a cordoned node loses its instance" || ko "cordon: $(st agent-n2)"
 $C rollout agent 2>/dev/null | grep -q '"desired":2' && ok "rollout desired counts daemon instances" || ko "rollout: $($C rollout agent 2>&1)"

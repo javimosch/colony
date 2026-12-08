@@ -193,8 +193,14 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
 - `kubectl rollout history` and `rollout undo` work. Each distinct pod
   template of a Deployment is a revision, served as a ReplicaSet with an
   owner reference and a revision annotation.
-- Pods themselves are read-only. `exec` and `port-forward` are not
-  available yet.
+- `kubectl exec` works over WebSocket (`v5.channel.k8s.io`, kubectl 1.30
+  or later): stdin, stdout, stderr and the exit code. The command runs
+  inside the pod's jail through `cell exec`, so it has the pod's
+  namespaces, cgroup and environment, plus `no_new_privs` and the seccomp
+  filter. There is no TTY: `-t` is accepted, but full-screen programs will
+  not work. Scoped tokens need the `edit` role. Pods with `runtime: spore`
+  are not supported.
+- `port-forward` is not available yet.
 - Checked with kubectl v1.37.3 (`tests/kubectl.sh`, which skips when
   kubectl is missing): `apply -f`, re-`apply`, `apply --server-side`, `get`,
   `label`, `scale`, `edit`, `patch --type=json`, `get -o yaml | replace`,
