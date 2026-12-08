@@ -57,7 +57,7 @@ func flags_all(a, name) (r) {
 	return out
 }
 
-func run_node(name, interval, addr, svchost, memcap, labels, apiport) {
+func run_node(name, interval, addr, svchost, memcap, cpucap, labels, apiport) {
 	if apiport > 0 {
 		go node_api(addr, apiport)
 	}
@@ -71,7 +71,7 @@ func run_node(name, interval, addr, svchost, memcap, labels, apiport) {
 	started := make(map[int]int)
 	for {
 		arena {
-			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, labels: labels, api_port: apiport, instances: local_status(name)})
+			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, cpu_capacity: cpucap, labels: labels, api_port: apiport, instances: local_status(name)})
 			status, out, err := http_request("POST", server_url()+"/v1/heartbeat", auth_headers(), hb)
 			if err == "" && status == 200 {
 				beat := parse(out, Beat{})
@@ -551,13 +551,20 @@ func main() {
 				die(85, "invalid_value", "--mem-capacity must be like 4G", "colony node --name n1 --mem-capacity 4G")
 			}
 		}
+		cc := host_cpu()
+		if flag(a, "--cpu-capacity", "") != "" {
+			cc = cpu_milli(flag(a, "--cpu-capacity", ""))
+			if cc <= 0 {
+				die(85, "invalid_value", "--cpu-capacity must be cores like 4 or 3500m", "colony node --name n1 --cpu-capacity 4")
+			}
+		}
 		labels := flags_all(a, "--label")
 		for _, l := range labels {
 			if !valid_label(l) {
 				die(85, "invalid_value", "--label must be key=value", "colony node --name n1 --label zone=eu")
 			}
 		}
-		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc, labels, parse_int(flag(a, "--api-port", "7471")))
+		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc, cc, labels, parse_int(flag(a, "--api-port", "7471")))
 	} else if c == "agent" {
 		interval := parse_int(flag(a, "--interval", "200"))
 		if has_arg(a, "--once") {

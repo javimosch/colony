@@ -460,7 +460,15 @@ A pod's `mem` (for example `"256M"`) is both its cgroup memory cap and its
 where the requests already placed there plus this one fit, then picks the node
 with the fewest instances. When no node fits, the instance stays `Pending` with
 `reason: no node has 256M of memory free` and is placed as soon as room appears.
-Pods without `mem` request nothing. CPU is not scheduled.
+Pods without `mem` request nothing.
+
+A pod's `cpu` (cores: `"0.5"`, `"2"` or `"500m"`) works the same way: it is a
+request against the node's cpu capacity (its core count, or `colony node
+--cpu-capacity 4`), giving `reason: no node has 500m cpu free` when nothing
+fits. For cell pods it is also passed to `cell --cpu` as a `cpu.max` cap. That
+cap only holds where the cpu cgroup controller is delegated to the node's user
+(often only `memory pids` are): otherwise cell warns and the pod runs
+uncapped, still counted by the scheduler. spore pods get scheduling only.
 
 ## Jobs (M7)
 
@@ -570,6 +578,11 @@ read-only by default), which is how a pod gets its code until M4 brings images.
   on the node, outside the jail, every `probe_every_ms` (default 2000) with a
   2 s timeout. After `probe_fails` failures in a row (default 3), the instance
   is killed and restarted under the normal backoff.
+- **Startup probe**: `"startup": [...]`, for slow starters. Until it passes
+  once (checked every `probe_every_ms`), the liveness and readiness probes do
+  not run and the instance is not ready. If it has not passed within
+  `startup_timeout_ms` (default 60000), the instance is restarted. `convert`
+  maps a Kubernetes `startupProbe` (period x failureThreshold).
 - **Rolling replace**: every instance records the spec generation it started
   from (a CRC-32 of cmd/net/mem/restart/probe). When the spec changes, each node
   replaces one out-of-date instance of a pod at a time, and only while all its

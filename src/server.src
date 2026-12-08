@@ -65,6 +65,8 @@ func schedule() (r) {
 	podon := make(map[string]int)
 	used := make(map[string]int)
 	capm := make(map[string]int)
+	capc := make(map[string]int)
+	usedc := make(map[string]int)
 	live := []NodeStatus{}
 	for _, n := range load_nodes() {
 		if !node_live(n, now) && file_size(sdir()+"/lost/"+n.name) < 0 {
@@ -78,6 +80,8 @@ func schedule() (r) {
 			load[n.name] = 0
 			used[n.name] = 0
 			capm[n.name] = n.mem_capacity
+			capc[n.name] = n.cpu_capacity
+			usedc[n.name] = 0
 		}
 	}
 	for _, a := range want {
@@ -86,6 +90,7 @@ func schedule() (r) {
 			load[cur] = load[cur] + 1
 			podon[a.pod.name+"@"+cur] = podon[a.pod.name+"@"+cur] + 1
 			used[cur] = used[cur] + mem_bytes(a.pod.mem)
+			usedc[cur] = usedc[cur] + cpu_milli(a.pod.cpu)
 		}
 	}
 	for _, a := range want {
@@ -136,6 +141,10 @@ func schedule() (r) {
 				why = "every matching node already runs max_per_node=" + str(a.pod.max_per_node) + " instances"
 				continue
 			}
+			if capc[n.name] > 0 && usedc[n.name]+cpu_milli(a.pod.cpu) > capc[n.name] {
+				why = "no node has " + a.pod.cpu + " cpu free"
+				continue
+			}
 			if capm[n.name] > 0 && used[n.name]+need > capm[n.name] {
 				why = "no node has " + a.pod.mem + " of memory free"
 				continue
@@ -161,6 +170,7 @@ func schedule() (r) {
 		podon[a.pod.name+"@"+best] = podon[a.pod.name+"@"+best] + 1
 		load[best] = load[best] + 1
 		used[best] = used[best] + need
+		usedc[best] = usedc[best] + cpu_milli(a.pod.cpu)
 		moves = moves + 1
 	}
 	return moves
@@ -254,7 +264,7 @@ func node_view() (r) {
 			out = out + ","
 		}
 		first = false
-		out = out + "{\"name\":" + json_quote(n.name) + ",\"state\":\"" + st + "\",\"instances\":" + str(len(n.instances)) + ",\"mem_capacity\":" + str(n.mem_capacity) + ",\"labels\":" + json(n.labels) + ",\"cordoned\":" + str(file_size(sdir()+"/cordon/"+n.name) >= 0) + ",\"last_seen_ms\":" + str(now-n.at) + "}"
+		out = out + "{\"name\":" + json_quote(n.name) + ",\"state\":\"" + st + "\",\"instances\":" + str(len(n.instances)) + ",\"mem_capacity\":" + str(n.mem_capacity) + ",\"cpu_capacity\":" + str(n.cpu_capacity) + ",\"labels\":" + json(n.labels) + ",\"cordoned\":" + str(file_size(sdir()+"/cordon/"+n.name) >= 0) + ",\"last_seen_ms\":" + str(now-n.at) + "}"
 	}
 	return out + "]"
 }

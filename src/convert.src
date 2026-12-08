@@ -322,8 +322,16 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	if mem != "" {
 		f = f + ",\"mem\":" + json_quote(mem)
 	}
-	if yv(m, base, c0+".resources.limits.cpu") != "" || yv(m, base, c0+".resources.requests.cpu") != "" {
-		cv_note(acc, what, "cpu requests/limits dropped (colony schedules on memory only)")
+	cpu := yv(m, base, c0+".resources.limits.cpu")
+	if cpu == "" {
+		cpu = yv(m, base, c0+".resources.requests.cpu")
+	}
+	if cpu != "" {
+		if cpu_milli(cpu) > 0 {
+			f = f + ",\"cpu\":" + json_quote(cpu)
+		} else {
+			cv_note(acc, what, "cpu "+cpu+" not understood, dropped")
+		}
 	}
 	rp := cv_probe(m, base, c0+".readinessProbe", port_expr)
 	if len(rp) > 0 {
@@ -338,6 +346,20 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		if yv(m, base, c0+".livenessProbe.failureThreshold") != "" {
 			f = f + ",\"probe_fails\":" + str(parse_int(yv(m, base, c0+".livenessProbe.failureThreshold")))
 		}
+	}
+	sp := cv_probe(m, base, c0+".startupProbe", port_expr)
+	if len(sp) > 0 {
+		f = f + ",\"startup\":" + cv_strs(sp)
+		// kubernetes gives up after periodSeconds (10) x failureThreshold (3)
+		per := parse_int(yv(m, base, c0+".startupProbe.periodSeconds"))
+		if per <= 0 {
+			per = 10
+		}
+		ft := parse_int(yv(m, base, c0+".startupProbe.failureThreshold"))
+		if ft <= 0 {
+			ft = 3
+		}
+		f = f + ",\"startup_timeout_ms\":" + str(per*ft*1000)
 	}
 	ns := []string{}
 	for _, k := range ykids(m, base, ps+".nodeSelector") {

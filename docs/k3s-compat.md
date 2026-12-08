@@ -16,18 +16,18 @@ still no Kubernetes API. Converted pods usually need small changes:
 - **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
 - **Sidecars:** each sidecar becomes its own pod.
 
-## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0
+## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% now
 
 | Kubernetes feature | colony at v1.5.0 (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
 | Deployment (replicas, rolling update) | replicas, one-at-a-time rolling updates, rollout status; no surge/unavailable settings | ~70% |
 | Job | `kind: job`, `backoff_limit` | ~70% |
-| Liveness / readiness probes | command probes; `convert` turns HTTP/TCP probes into commands; no startup probe | ~70% (60%) |
+| Liveness / readiness / startup probes | command probes, startup probes gate the others; `convert` turns HTTP/TCP probes into commands | ~80% (60%) |
 | Env and Secrets | env, secrets, configs, both as files (`files`), roll on change; envFrom via `convert` | ~75% (50%) |
 | Container images | OCI images as spore VMs (`oci`), public or private registries (Bearer or Basic login), up to four volumes, secrets and files; one process per pod | ~70% (25%) |
 | Scheduling | labels (`node_selector`), memory fit, spreading, `max_per_node`, cordon/drain; no affinity, taints or priorities | ~45% |
 | CronJob | `every_s`; `convert` maps interval-shaped cron schedules, fixed times become intervals | ~45% (40%) |
-| CPU / memory limits | memory only | ~40% |
+| CPU / memory limits | memory and cpu requests scheduled against node capacity; memory capped; cpu capped (`cpu.max`) only where the cgroup cpu controller is delegated, not in spore VMs | ~55% (40%) |
 | Ops | events, remote logs, Prometheus `/metrics`, TLS + node join tokens, export/import; one control-plane server, no HA, no RBAC, no namespaces | ~40% |
 | Networking (Services, DNS, Ingress) | TCP port on every node (like NodePort); service names in /etc/hosts, live `/colony/services.env`, `expose_mode: http` with the real client IP; no cluster IPs, no pod network, no network policies, no Ingress | ~40% (20%) |
 | StatefulSet | volumes pinned to a node; no stable per-replica names, ordered starts, or a volume per replica | ~30% |
@@ -41,7 +41,9 @@ they can: one volume (an ext4 disk), secrets and files. A real
 `redis:7-alpine` kept its data across a restart. That puts v1.5.0 at
 about 55%. In v1.6.0, private registries and up to four volumes per image
 pod raised the images and volumes rows. The overall estimate is about 57%:
-two rows are a small part of the whole.
+two rows are a small part of the whole. After v1.6.0, startup probes and cpu
+requests (scheduled, and capped where the host allows) raised the probes and
+limits rows: about 59%.
 
 ## What the examples show
 
@@ -82,6 +84,7 @@ Roughly by impact:
   deliberate non-goal.
 - **High availability:** one control-plane server; no namespaces and no RBAC.
 - **Workload details:** StatefulSet identity and per-replica storage, true
-  DaemonSets, CPU limits, a startup probe.
+  DaemonSets. (CPU requests and a startup probe are done after v1.6.0; a
+  cpu cap needs the cgroup cpu controller delegated on the node.)
 
 Private registries and up to four volumes per image pod are done in v1.6.0.

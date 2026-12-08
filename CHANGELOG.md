@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Startup probes: `startup` and `startup_timeout_ms`; liveness and readiness
+  wait until it passes once. `convert` maps `startupProbe`.
+- CPU: a pod's `cpu` is scheduled against node `cpu_capacity` (`colony node
+  --cpu-capacity`) and passed to `cell --cpu` (cgroup `cpu.max`, enforced only
+  where the cpu controller is delegated). `convert` keeps cpu limits/requests.
+
 ## v1.6.0 (2026-12-08) — private registries, up to four volumes per OCI pod
 
 - Private registries: `colony registry set|delete|list`; logins used for
