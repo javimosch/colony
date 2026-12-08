@@ -2,7 +2,7 @@
   "colony": "a lightweight orchestrator whose pods are cell jails",
   "one_liner": "Declare pods as JSON; colony keeps their instances running as cell jails on one machine or across a few nodes.",
   "model": {
-    "pod": "a JSON spec: name, cmd[], replicas, restart, net, mem, probe[], expose, binds[], volumes[], files[], expose_mode, oci, volume_mib, startup, startup_timeout_ms, cpu, port, ingress[], schedule, tz, concurrency, image, env[], secrets[]",
+    "pod": "a JSON spec: name, cmd[], replicas, restart, net, mem, probe[], expose, binds[], volumes[], files[], expose_mode, oci, volume_mib, startup, startup_timeout_ms, cpu, port, ingress[], schedule, tz, concurrency, tolerations[], affinity[], anti_affinity[], topology, prefer[], priority, image, env[], secrets[]",
     "instance": "one replica of a pod, named <pod>-<i>, running as a detached cell jail on one node",
     "local mode": "no server: desired state is $COLONY_HOME/pods, `colony agent` reconciles it",
     "cluster mode": "`colony server` holds desired state and places instances; `colony node` runs them; the CLI talks to the server when COLONY_SERVER is set",
@@ -42,7 +42,8 @@
     "daemon": "kind daemon (DaemonSet): one instance per Ready uncordoned node matching node_selector, named name-<node> (name-local with the local agent); replicas ignored; volumes are per instance (vol-name-<node>)",
     "cluster_ip": "every exposed pod: a cluster IP in 127.77/16 (stable, allocated by the server or local agent), proxied by every node on port (default expose) and on expose; names resolve to it; NAME_SERVICE_HOST/PORT in /colony/services.env; each running instance: a pod IP in 127.78/16 named inst, inst.pod, inst.pod.colony. Loopback: host-network pods only",
     "ingress": "ingress: [\"host/path\", \"*.host/path\", \"/path\"] on an exposed pod; colony agent|node --ingress-port N runs one HTTP listener per node; most specific host, then longest path prefix; 503 no ready backend, 404 no route; plain HTTP; convert maps Ingress",
-    "cron": "kind job + schedule: 5-field cron or @hourly/@daily/@weekly/@monthly/@yearly; tz UTC (default), local or a zone name; concurrency Forbid (default, skip while running) or Replace; never runs on apply; missed minutes within 7 days give one catch-up run; colony cron EXPR [--tz] [--count] prints next runs. COLONY_CRON_TICK_MS shortens a cron minute (tests only)"
+    "cron": "kind job + schedule: 5-field cron or @hourly/@daily/@weekly/@monthly/@yearly; tz UTC (default), local or a zone name; concurrency Forbid (default, skip while running) or Replace; never runs on apply; missed minutes within 7 days give one catch-up run; colony cron EXPR [--tz] [--count] prints next runs. COLONY_CRON_TICK_MS shortens a cron minute (tests only)",
+    "scheduling": "node_selector (all labels), tolerations (key, key=value, key:Effect, key=value:Effect, *; node --taint k=v:NoSchedule|NoExecute, NoExecute evicts), anti_affinity / affinity (pod names; own name spreads replicas), topology (node label key; empty = node), prefer (labels, soft), priority (higher placed first, no preemption), max_per_node, mem and cpu fit"
   },
   "commands": {
     "apply -f FILE": "declare or update a pod",

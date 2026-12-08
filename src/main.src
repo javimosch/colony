@@ -57,7 +57,7 @@ func flags_all(a, name) (r) {
 	return out
 }
 
-func run_node(name, interval, addr, svchost, memcap, cpucap, labels, apiport, ingressport) {
+func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, apiport, ingressport) {
 	if apiport > 0 {
 		go node_api(addr, apiport)
 	}
@@ -72,7 +72,7 @@ func run_node(name, interval, addr, svchost, memcap, cpucap, labels, apiport, in
 	started["ingress-port"] = ingressport
 	for {
 		arena {
-			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, cpu_capacity: cpucap, labels: labels, api_port: apiport, instances: local_status(name)})
+			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, cpu_capacity: cpucap, labels: labels, taints: taints, api_port: apiport, instances: local_status(name)})
 			status, out, err := http_request("POST", server_url()+"/v1/heartbeat", auth_headers(), hb)
 			if err == "" && status == 200 {
 				beat := parse(out, Beat{})
@@ -136,7 +136,7 @@ func help_json() (r) {
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\",\"--ingress-port <p> (default 0 = off)\"],\"auth\":false}," +
 		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\",\"--tls-cert <pem>\",\"--tls-key <pem>\"],\"auth\":true}," +
 		"\"daemon\":{\"args\":[\"start|stop|status\"],\"flags\":[\"--host <h>\",\"--port <p>\"],\"auth\":false}," +
-		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\",\"--mem-capacity <size>\",\"--cpu-capacity <cores>\",\"--ingress-port <p> (default 0 = off)\",\"--label <k=v> (repeatable)\",\"--api-port <p> (default 7471, 0 = off)\"],\"auth\":true}," +
+		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\",\"--mem-capacity <size>\",\"--cpu-capacity <cores>\",\"--ingress-port <p> (default 0 = off)\",\"--label <k=v> (repeatable)\",\"--taint <k=v:NoSchedule|NoExecute> (repeatable)\",\"--api-port <p> (default 7471, 0 = off)\"],\"auth\":true}," +
 		"\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
 		"\"help-json\":{\"args\":[],\"flags\":[],\"auth\":false}," +
 		"\"version\":{\"args\":[],\"flags\":[\"--json\"],\"auth\":false}}," +
@@ -578,13 +578,19 @@ func main() {
 				die(85, "invalid_value", "--cpu-capacity must be cores like 4 or 3500m", "colony node --name n1 --cpu-capacity 4")
 			}
 		}
+		taints := flags_all(a, "--taint")
+		for _, t := range taints {
+			if !taint_ok(t, false) {
+				die(85, "invalid_value", "--taint must be key=value:NoSchedule or key:NoExecute", "colony node --name gpu1 --taint gpu=true:NoSchedule")
+			}
+		}
 		labels := flags_all(a, "--label")
 		for _, l := range labels {
 			if !valid_label(l) {
 				die(85, "invalid_value", "--label must be key=value", "colony node --name n1 --label zone=eu")
 			}
 		}
-		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc, cc, labels, parse_int(flag(a, "--api-port", "7471")), parse_int(flag(a, "--ingress-port", "0")))
+		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc, cc, labels, taints, parse_int(flag(a, "--api-port", "7471")), parse_int(flag(a, "--ingress-port", "0")))
 	} else if c == "agent" {
 		interval := parse_int(flag(a, "--interval", "200"))
 		if has_arg(a, "--once") {

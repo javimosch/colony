@@ -477,6 +477,28 @@ and cap its density with `"max_per_node":1`. Replicas of one pod are spread
 across matching nodes first, then total load decides. When nothing matches,
 `reason` says which rule failed.
 
+More placement rules:
+- **Taints and tolerations:** `colony node --taint gpu=true:NoSchedule`
+  keeps pods off a node unless they declare `"tolerations":
+  ["gpu=true:NoSchedule"]`. A toleration may leave out the value or the
+  effect, and `"*"` tolerates every taint. A `NoExecute` taint also evicts
+  running instances that do not tolerate it (event `Evicted`), and they are
+  placed elsewhere. Daemon pods follow taints too.
+- **Affinity and anti-affinity:** `"anti_affinity": ["web"]` keeps an
+  instance away from nodes that run `web`; naming the pod itself spreads its
+  replicas one per node. `"affinity": ["cache"]` places it beside `cache`.
+  `"topology": "zone"` widens "the same node" to "the same value of the node
+  label `zone`".
+- **Preferences:** `"prefer": ["disk=ssd"]` picks nodes with those labels
+  when several fit, without requiring them.
+- **Priority:** `"priority": 10` places higher-priority instances first when
+  room is short. There is no preemption: running instances are never evicted
+  for priority.
+- `convert` maps tolerations, node affinity (required `In` with one value,
+  and preferred), anti-affinity against a pod's own replicas, and
+  PriorityClass values.
+- Pods are read in name order, so placement is repeatable.
+
 ## Resources (M8)
 
 A pod's `mem` (for example `"256M"`) is both its cgroup memory cap and its

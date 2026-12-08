@@ -14,6 +14,11 @@
   catch-up of missed runs, `colony cron` to check one; `convert` keeps a
   CronJob's schedule, timeZone and concurrencyPolicy.
 - A node port that another process already holds is skipped.
+- Scheduling: node taints (`--taint`, NoSchedule and NoExecute eviction) and
+  pod tolerations; affinity and anti-affinity by pod name with a topology
+  label; preferred labels; priority ordering. `convert` maps tolerations,
+  node affinity, self anti-affinity and PriorityClass. Node label keys may
+  contain `/`. Pods are read in name order.
 
 ## v1.8.0 (2026-12-08) — StatefulSet and DaemonSet modes
 

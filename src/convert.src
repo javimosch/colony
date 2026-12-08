@@ -399,6 +399,94 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	for _, k := range ykids(m, base, ps+".nodeSelector") {
 		ns = append(ns, k+"="+yvk(m, base, ps+".nodeSelector", k))
 	}
+	// tolerations
+	tl := []string{}
+	for _, ti := range ykids(m, base, ps+".tolerations") {
+		tb := ps + ".tolerations." + ti
+		tk := yv(m, base, tb+".key")
+		te := yv(m, base, tb+".effect")
+		if te == "PreferNoSchedule" {
+			continue
+		}
+		t := tk
+		if tk == "" {
+			t = "*"
+		} else if yv(m, base, tb+".operator") != "Exists" && yv(m, base, tb+".value") != "" {
+			t = tk + "=" + yv(m, base, tb+".value")
+		}
+		if te != "" {
+			t = t + ":" + te
+		}
+		tl = append(tl, t)
+	}
+	if len(tl) > 0 {
+		f = f + ",\"tolerations\":" + cv_strs(tl)
+	}
+	// node affinity: required In with one value -> node_selector, preferred -> prefer
+	na := ps + ".affinity.nodeAffinity"
+	for _, ti := range ykids(m, base, na+".requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms") {
+		for _, ei := range ykids(m, base, na+".requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms."+ti+".matchExpressions") {
+			eb := na + ".requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms." + ti + ".matchExpressions." + ei
+			vs := ystrs(m, base, eb+".values")
+			if yv(m, base, eb+".operator") == "In" && len(vs) == 1 && ti == "0" {
+				ns = append(ns, yv(m, base, eb+".key")+"="+vs[0])
+			} else {
+				cv_note(acc, what, "node affinity "+yv(m, base, eb+".key")+" "+yv(m, base, eb+".operator")+": only In with one value (first term) is kept")
+			}
+		}
+	}
+	pf := []string{}
+	for _, pi := range ykids(m, base, na+".preferredDuringSchedulingIgnoredDuringExecution") {
+		for _, ei := range ykids(m, base, na+".preferredDuringSchedulingIgnoredDuringExecution."+pi+".preference.matchExpressions") {
+			eb := na + ".preferredDuringSchedulingIgnoredDuringExecution." + pi + ".preference.matchExpressions." + ei
+			vs := ystrs(m, base, eb+".values")
+			if yv(m, base, eb+".operator") == "In" && len(vs) == 1 {
+				pf = append(pf, yv(m, base, eb+".key")+"="+vs[0])
+			}
+		}
+	}
+	if len(pf) > 0 {
+		f = f + ",\"prefer\":" + cv_strs(pf)
+	}
+	// pod anti-affinity against its own replicas (the common spread rule)
+	pa := ps + ".affinity.podAntiAffinity.requiredDuringSchedulingIgnoredDuringExecution"
+	for _, ai := range ykids(m, base, pa) {
+		ab := pa + "." + ai
+		self := len(ykids(m, base, ab+".labelSelector.matchLabels")) > 0
+		for _, k := range ykids(m, base, ab+".labelSelector.matchLabels") {
+			if yvk(m, base, ab+".labelSelector.matchLabels", k) != yvk(m, base, lab, k) {
+				self = false
+			}
+		}
+		tk := yv(m, base, ab+".topologyKey")
+		if self && ai == "0" {
+			f = f + ",\"anti_affinity\":[" + json_quote(name) + "]"
+			if tk != "" && tk != "kubernetes.io/hostname" {
+				f = f + ",\"topology\":" + json_quote(tk)
+			}
+		} else {
+			cv_note(acc, what, "pod anti-affinity term "+ai+": only one term against its own replicas is kept")
+		}
+	}
+	if yk(m, base, ps+".affinity.podAffinity") == "map" {
+		cv_note(acc, what, "pod affinity dropped: set affinity (pod names) by hand")
+	}
+	if yv(m, base, ps+".priorityClassName") != "" {
+		pcn := yv(m, base, ps+".priorityClassName")
+		if look["pc\t"+pcn] != "" {
+			pv := parse_int(look["pc\t"+pcn])
+			if pv > 1000000 {
+				pv = 1000000
+				cv_note(acc, what, "priorityClassName "+pcn+": value capped at colony's 1000000")
+			}
+			if pv < -1000000 {
+				pv = -1000000
+			}
+			f = f + ",\"priority\":" + str(pv)
+		} else {
+			cv_note(acc, what, "priorityClassName "+pcn+": no PriorityClass of that name in the input, priority 0")
+		}
+	}
 	if len(ns) > 0 {
 		f = f + ",\"node_selector\":" + cv_strs(ns)
 	}
@@ -558,6 +646,8 @@ func convert_yaml(text, with_secrets, kernel) (r) {
 			look["seckeys\t"+on] = ks
 		} else if kind == "Service" {
 			svcs = append(svcs, d)
+		} else if kind == "PriorityClass" {
+			look["pc\t"+on] = str(parse_int(yv(m, b, "value")))
 		} else if kind == "Ingress" {
 			// rules become ingress entries (host/path) on the pod behind each Service
 			if len(ykids(m, b, "spec.tls")) > 0 {
@@ -600,7 +690,7 @@ func convert_yaml(text, with_secrets, kernel) (r) {
 			cv_workload(m, d, kind, acc, look, svcs)
 		} else if kind == "PersistentVolumeClaim" {
 			cv_note(acc, kind+"/"+on, "nothing to create: colony makes a volume on first use (size and storage class dropped)")
-		} else if kind != "ConfigMap" && kind != "Secret" && kind != "Service" && kind != "Ingress" {
+		} else if kind != "ConfigMap" && kind != "Secret" && kind != "Service" && kind != "Ingress" && kind != "PriorityClass" {
 			if kind == "" {
 				kind = "(no kind)"
 			}

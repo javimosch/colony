@@ -6,7 +6,7 @@ set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); export COLONY_HOME=$T; unset COLONY_SERVER
 AG=""
-cleanup() { for p in tick slow rep; do $C delete $p >/dev/null 2>&1; done; [ -n "$AG" ] && sleep 0.5; kill $AG 2>/dev/null; $C agent --once >/dev/null 2>&1; }
+cleanup() { for p in tick slow rep later; do $C delete $p >/dev/null 2>&1; done; [ -n "$AG" ] && sleep 0.5; kill $AG 2>/dev/null; $C agent --once >/dev/null 2>&1; }
 trap cleanup EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 st() { $C get | grep -o "\"name\":\"$1\"[^}]*" ; }
@@ -21,10 +21,11 @@ export COLONY_CRON_TICK_MS=1000
 printf '{"name":"tick","kind":"job","schedule":"* * * * *","cmd":["sh","-c","date +%%s%%N"]}' > $T/a.json
 printf '{"name":"slow","kind":"job","schedule":"* * * * *","cmd":["sh","-c","echo start; sleep 2.5"]}' > $T/b.json
 printf '{"name":"rep","kind":"job","schedule":"* * * * *","concurrency":"Replace","cmd":["sh","-c","echo start; exec sleep 100"]}' > $T/c.json
-for f in a b c; do $C apply -f $T/$f.json >/dev/null || ko "apply $f"; done
+printf '{"name":"later","kind":"job","schedule":"@yearly","cmd":["sh","-c","echo ran"]}' > $T/d.json
+for f in a b c d; do $C apply -f $T/$f.json >/dev/null || ko "apply $f"; done
 $C agent --interval 50 2>$T/agent.err & AG=$!
-sleep 0.5
-st tick-0 | grep -q '"runs":0' && st tick-0 | grep -q 'waiting for schedule' && ok "no run on apply; reason names the schedule" || ko "apply: $(st tick-0)"
+sleep 1.5
+st later-0 | grep -q '"runs":0' && st later-0 | grep -q 'waiting for schedule @yearly' && [ ! -s $T/logs/later-0.log ] && ok "no run on apply; reason names the schedule" || ko "apply: $(st later-0)"
 waitfor '[ "$(cat $T/logs/tick-0.log 2>/dev/null | grep -c .)" -ge 3 ]' && ok "runs on schedule ($(grep -c . $T/logs/tick-0.log) runs)" || ko "schedule: $(st tick-0)"
 waitfor 'grep -q "\"cron\":\"skipped\",\"instance\":\"slow-0\"" $T/agent.err' && ok "Forbid: a due run is skipped while the last is going" || ko "forbid"
 waitfor '[ "$(cat $T/logs/rep-0.log 2>/dev/null | grep -c start)" -ge 3 ]' && ok "Replace: the running one is stopped and a new run starts" || ko "replace: $(cat $T/logs/rep-0.log)"

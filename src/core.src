@@ -40,6 +40,12 @@ type Pod struct {
 	schedule string
 	tz string
 	concurrency string
+	tolerations []string
+	affinity []string
+	anti_affinity []string
+	topology string
+	prefer []string
+	priority int
 }
 
 type Inst struct {
@@ -92,6 +98,7 @@ type NodeStatus struct {
 	mem_capacity int
 	cpu_capacity int
 	labels []string
+	taints []string
 	api_port int
 	instances []Inst
 }
@@ -377,6 +384,32 @@ func check_pod(raw) (r) {
 	if p.concurrency != "" && (p.schedule == "" || (p.concurrency != "Forbid" && p.concurrency != "Replace")) {
 		return "concurrency goes with a schedule: Forbid (default: skip a run while one is going) or Replace"
 	}
+	for _, t := range p.tolerations {
+		if !taint_ok(t, true) {
+			return "tolerations are key, key=value, key:Effect or key=value:Effect (Effect NoSchedule or NoExecute; key * tolerates every taint)"
+		}
+	}
+	for _, n := range p.affinity {
+		if !valid_name(n) {
+			return "affinity lists pod names to run beside"
+		}
+	}
+	for _, n := range p.anti_affinity {
+		if !valid_name(n) {
+			return "anti_affinity lists pod names to keep apart from (its own name spreads its replicas)"
+		}
+	}
+	if p.topology != "" && (len(p.affinity) == 0 && len(p.anti_affinity) == 0 || !valid_name(replace(replace(p.topology, ".", "-"), "/", "-"))) {
+		return "topology is a node label key (zone, ...) for affinity/anti_affinity; empty means the node"
+	}
+	for _, l := range p.prefer {
+		if !valid_label(l) {
+			return "prefer lists node labels key=value"
+		}
+	}
+	if p.priority < -1000000 || p.priority > 1000000 {
+		return "priority is -1000000..1000000 (higher is placed first)"
+	}
 	if p.every_s < 0 || (p.every_s > 0 && p.kind != "job") {
 		return "every_s is for kind: job (seconds between successful runs)"
 	}
@@ -424,7 +457,7 @@ func check_pod(raw) (r) {
 
 func load_pods_in(dir) (r) {
 	out := []Pod{}
-	for _, f := range list_dir(dir) {
+	for _, f := range sort(list_dir(dir)) {
 		if contains(f, ".json") {
 			out = append(out, norm_pod(parse(read_file(dir+"/"+f), Pod{})))
 		}
@@ -434,7 +467,7 @@ func load_pods_in(dir) (r) {
 
 // desired instances of a pod set, in stable order
 func expand(pods) (r) {
-	return expand_on(pods, []NodeStatus{NodeStatus{name: "local", addr: "", at: 0, mem_capacity: 0, cpu_capacity: 0, labels: []string{}, api_port: 0, instances: []Inst{}}})
+	return expand_on(pods, []NodeStatus{NodeStatus{name: "local", addr: "", at: 0, mem_capacity: 0, cpu_capacity: 0, labels: []string{}, taints: []string{}, api_port: 0, instances: []Inst{}}})
 }
 
 // kind daemon: one instance per given node that matches node_selector,
@@ -444,7 +477,7 @@ func expand_on(pods, nodes) (r) {
 	for _, p := range pods {
 		if p.kind == "daemon" {
 			for _, n := range nodes {
-				if n.name == "local" || selector_ok(p.node_selector, n.labels) {
+				if n.name == "local" || (selector_ok(p.node_selector, n.labels) && tolerates(p.tolerations, n.taints, "NoSchedule") && tolerates(p.tolerations, n.taints, "NoExecute")) {
 					out = append(out, Assign{inst: p.name + "-" + n.name, pod: p})
 				}
 			}
@@ -1312,7 +1345,7 @@ func valid_label(l) (r) {
 	if i <= 0 || i == len(l)-1 || len(l) > 128 {
 		return false
 	}
-	ok := "abcdefghijklmnopqrstuvwxyz0123456789-._="
+	ok := "abcdefghijklmnopqrstuvwxyz0123456789-._=/"
 	for _, j := range upto(len(l)) {
 		if !contains(ok, substr(l, j, j+1)) {
 			return false
@@ -1322,6 +1355,91 @@ func valid_label(l) (r) {
 }
 
 // every selector entry must be one of the node's labels
+// key[=value]:Effect for a taint; a toleration may omit the effect, or be "*"
+func taint_ok(t, toleration) (r) {
+	if toleration && (t == "*" || has_prefix(t, "*:")) {
+		return true
+	}
+	k := t
+	e := ""
+	ci := index(t, ":")
+	if ci >= 0 {
+		k = substr(t, 0, ci)
+		e = substr(t, ci+1, len(t))
+		if e != "NoSchedule" && e != "NoExecute" {
+			return false
+		}
+	} else if !toleration {
+		return false
+	}
+	if index(k, "=") >= 0 {
+		k = substr(k, 0, index(k, "="))
+	}
+	return k != "" && valid_name(replace(replace(k, ".", "-"), "/", "-"))
+}
+
+func taint_part(t, which) (r) {
+	k := t
+	e := ""
+	ci := index(t, ":")
+	if ci >= 0 {
+		k = substr(t, 0, ci)
+		e = substr(t, ci+1, len(t))
+	}
+	v := ""
+	vi := index(k, "=")
+	if vi >= 0 {
+		v = substr(k, vi+1, len(k))
+		k = substr(k, 0, vi)
+	}
+	if which == "k" {
+		return k
+	}
+	if which == "v" {
+		return v
+	}
+	return e
+}
+
+// every taint of the node with this effect is tolerated
+func tolerates(tols, taints, effect) (r) {
+	for _, t := range taints {
+		if taint_part(t, "e") != effect {
+			continue
+		}
+		hit := false
+		for _, o := range tols {
+			ok := taint_part(o, "k") == "*" || taint_part(o, "k") == taint_part(t, "k")
+			if ok && index(o, "=") >= 0 && taint_part(o, "v") != taint_part(t, "v") {
+				ok = false
+			}
+			if ok && taint_part(o, "e") != "" && taint_part(o, "e") != effect {
+				ok = false
+			}
+			if ok {
+				hit = true
+			}
+		}
+		if !hit {
+			return false
+		}
+	}
+	return true
+}
+
+// the value of label key on a node, "" when it has none; key "" is the node itself
+func label_of(n, key) (r) {
+	if key == "" {
+		return "node=" + n.name
+	}
+	for _, l := range n.labels {
+		if has_prefix(l, key+"=") {
+			return l
+		}
+	}
+	return ""
+}
+
 func selector_ok(sel, labels) (r) {
 	for _, want := range sel {
 		found := false
