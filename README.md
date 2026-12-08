@@ -337,6 +337,14 @@ data when the node returns (`tests/volumes.sh`).
 - `colony volume release NAME` drops only the binding: the data stays on the
   old node, and the next placement starts empty.
 
+**Size limits:** `"volume_sizes":["data=1G"]` caps a volume (like a
+PVC's storage request; `colony convert` maps it). The agent measures limited
+volumes every second. Past the size, the instance is killed at once and kept
+stopped with reason `VolumeFull` until space is freed or the size is raised.
+The limit is checked, not a filesystem quota: a pod can overshoot it by
+about one second of writes (17M for a 5M limit at 10 MB/s in
+`tests/volsize.sh`). An `oci` pod's disk size is `volume_mib`.
+
 **Sub-directories and scratch space:**
 - `"volumes":["data/conf/app:/conf"]` mounts one sub-directory of a volume
   (like `subPath`). It is not available for `oci` disk volumes.

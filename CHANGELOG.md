@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Volume size limits: `volume_sizes: ["data=1G"]` (convert maps PVC
+  storage); past it the instance is killed and held with `VolumeFull`.
 - A node whose `--api-port` cannot be bound exits (100) instead of
   advertising an API nobody answers; on the default port it warns and runs
   without the API.

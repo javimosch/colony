@@ -500,6 +500,7 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	binds := []string{}
 	files := []string{}
 	scratch := []string{}
+	vsizes := []string{}
 	vct := ""
 	for _, vi := range ykids(m, base, "spec.volumeClaimTemplates") {
 		vct = vct + yv(m, base, "spec.volumeClaimTemplates."+vi+".metadata.name") + "\n"
@@ -541,7 +542,11 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		} else if vp == "" {
 			cv_note(acc, what, "volumeMount "+vn+" has no volume: dropped")
 		} else if yk(m, base, vp+".persistentVolumeClaim") == "map" {
-			vols = append(vols, k_name(yv(m, base, vp+".persistentVolumeClaim.claimName"))+vsub+":"+cv_top(mpath, vn, what, acc)+mode)
+			cn := yv(m, base, vp+".persistentVolumeClaim.claimName")
+			vols = append(vols, k_name(cn)+vsub+":"+cv_top(mpath, vn, what, acc)+mode)
+			if has(look, "pvc\t"+cn) && !contains(join(vsizes, ","), k_name(cn)+"=") {
+				vsizes = append(vsizes, k_name(cn)+"="+replace(replace(replace(look["pvc\t"+cn], "Gi", "G"), "Mi", "M"), "Ti", "T"))
+			}
 		} else if yk(m, base, vp+".configMap") == "map" || yk(m, base, vp+".secret") == "map" {
 			src := "config"
 			obj := yv(m, base, vp+".configMap.name")
@@ -602,6 +607,9 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	if len(vols) > 0 {
 		f = f + ",\"volumes\":" + cv_strs(vols)
 	}
+	if len(vsizes) > 0 {
+		f = f + ",\"volume_sizes\":" + cv_strs(vsizes)
+	}
 	if len(scratch) > 0 {
 		f = f + ",\"scratch\":" + cv_strs(scratch)
 	}
@@ -635,6 +643,9 @@ func convert_yaml(text, with_secrets, kernel) (r) {
 		b := str(d)
 		kind := yv(m, b, "kind")
 		on := yv(m, b, "metadata.name")
+		if kind == "PersistentVolumeClaim" && yv(m, b, "spec.resources.requests.storage") != "" {
+			look["pvc\t"+on] = yv(m, b, "spec.resources.requests.storage")
+		}
 		if kind == "ConfigMap" {
 			ks := ""
 			for _, k := range ykids(m, b, "data") {

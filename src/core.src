@@ -48,6 +48,7 @@ type Pod struct {
 	priority int
 	scratch []string
 	namespace string
+	volume_sizes []string
 }
 
 type Inst struct {
@@ -271,6 +272,21 @@ func check_pod(raw) (r) {
 	}
 	if p.namespace != "" && !valid_name(p.namespace) {
 		return "namespace is [a-z0-9-]{1,48}"
+	}
+	for _, vs := range p.volume_sizes {
+		kv := split(vs, "=")
+		known := false
+		for _, v := range p.volumes {
+			if len(kv) == 2 && vol_base(v) == kv[0] {
+				known = true
+			}
+		}
+		if len(kv) != 2 || !known || mem_bytes(kv[1]) <= 0 {
+			return "volume_sizes entries are NAME=SIZE (e.g. data=1G) for a volume of this pod"
+		}
+		if p.oci != "" {
+			return "an oci pod's volume size is volume_mib (its disk size)"
+		}
 	}
 	for _, t := range p.scratch {
 		if len(t) < 2 || index(t, "/") != 0 || index(substr(t, 1, len(t)), "/") >= 0 || t == "/usr" || t == "/tmp" || t == "/colony" {
@@ -563,6 +579,7 @@ func start(p, inst) (r) {
 	}
 	// the agent's cpu limiter reads this (a backstop where cpu.max is not enforced)
 	write_file(runf(inst, "cpu"), str(cpu_milli(p.cpu)))
+	write_file(runf(inst, "vlim"), join(vol_limits(p, inst), "\n"))
 	// a spore VM's mem is its guest RAM already; its process also holds VMM overhead
 	if p.runtime != "spore" {
 		write_file(runf(inst, "memlim"), str(mem_bytes(p.mem)))
@@ -646,6 +663,7 @@ func stop(inst) {
 	remove(runf(inst, "cpu"))
 	remove(runf(inst, "thr"))
 	remove(runf(inst, "memlim"))
+	remove(runf(inst, "vlim"))
 	remove(runf(inst, "oom"))
 	if alive(pid) {
 		// a paused (cpu-limited) tree must run again to act on SIGTERM
@@ -908,6 +926,11 @@ func reconcile_list(want) (r) {
 				write_file(runf(inst, "reason"), why)
 				continue
 			}
+		}
+		vf := vol_full(p, inst)
+		if vf != "" {
+			write_file(runf(inst, "reason"), vf)
+			continue
 		}
 		miss := missing_secret(p)
 		if miss != "" {
@@ -2478,6 +2501,18 @@ func cpu_throttle() {
 						continue
 					}
 				}
+				// volume size limits, every 1 s: stop the instance; reconcile keeps it
+				// stopped (vol_full) until space is freed or the limit raised
+				if now/1000 != (now-el)/1000 && file_size(runf(inst, "vlim")) > 0 {
+					for _, vl := range split_lines(read_file(runf(inst, "vlim"))) {
+						kv := split(vl, "=")
+						if len(kv) == 2 && vol_kb(kv[0], 900)*1024 > parse_int(kv[1]) {
+							// a hard limit: kill the whole tree now, so writes stop at once
+							system("kill -KILL " + join(t, " ") + " 2>/dev/null")
+							eprintln("{\"volume_full\":" + json_quote(kv[0]) + ",\"instance\":" + json_quote(inst) + "}")
+						}
+					}
+				}
 				if lim <= 0 {
 					continue
 				}
@@ -2526,4 +2561,47 @@ func inst_reason(inst) (r) {
 	if r == "" {
 		r = trim(read_file(runf(inst, "oom")))
 	}
+}
+
+// ---- volume size limits ----
+
+// "volname=bytes" for this instance's limited volumes
+func vol_limits(p, inst) (r) {
+	r = []string{}
+	for _, vs := range p.volume_sizes {
+		kv := split(vs, "=")
+		for _, v := range p.volumes {
+			if len(kv) == 2 && vol_base(v) == kv[0] {
+				r = append(r, vol_name(p, inst, v)+"="+str(mem_bytes(kv[1])))
+			}
+		}
+	}
+}
+
+// KiB used by a directory volume, measured at most every maxage ms (0: 2 s)
+func vol_kb(name, maxage) (r) {
+	if maxage <= 0 {
+		maxage = 2000
+	}
+	cf := home() + "/run/.vdu-" + name
+	sv := split(trim(read_file(cf)), " ")
+	if len(sv) == 2 && now_ms()-parse_int(sv[0]) < maxage {
+		return parse_int(sv[1])
+	}
+	_, du, _ := exec("du -sk " + shq(home()+"/volumes/"+name) + " 2>/dev/null")
+	kb := parse_int(split(trim(du), "\t")[0])
+	write_file(cf, str(now_ms())+" "+str(kb))
+	return kb
+}
+
+// why an instance may not start: a volume over its size ("" when fine)
+func vol_full(p, inst) (r) {
+	for _, vl := range vol_limits(p, inst) {
+		kv := split(vl, "=")
+		kb := vol_kb(kv[0], 0)
+		if kb*1024 > parse_int(kv[1]) {
+			return "VolumeFull: " + kv[0] + " uses " + str(kb/1024) + "M > its size " + str(parse_int(kv[1])/1048576) + "M; free space or raise volume_sizes"
+		}
+	}
+	return ""
 }
