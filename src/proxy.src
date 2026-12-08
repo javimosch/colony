@@ -88,15 +88,25 @@ func forward_head(c, b, all) (r) {
 	he := index(all, "\r\n\r\n")
 	lines := split(substr(all, 0, he), "\r\n")
 	ip := peer_addr(c)
+	proto := "http"
 	head := lines[0] + "\r\n"
 	for _, l := range lines[1:] {
 		k := to_lower(trim(substr(l, 0, index(l, ":"))))
+		if k == "x-colony-tls" {
+			// set by this node's TLS terminator only: secret, then the client address
+			v := split(trim(substr(l, index(l, ":")+1, len(l))), " ")
+			if len(v) == 2 && ip == "127.0.0.1" && v[0] == ingress_secret() {
+				ip = v[1]
+				proto = "https"
+			}
+			continue
+		}
 		if index(l, ":") > 0 && (k == "x-forwarded-for" || k == "x-real-ip" || k == "forwarded" || k == "x-forwarded-proto" || k == "x-forwarded-host" || k == "connection") {
 			continue
 		}
 		head = head + l + "\r\n"
 	}
-	head = head + "X-Forwarded-For: " + ip + "\r\nX-Real-IP: " + ip + "\r\nX-Forwarded-Proto: http\r\nConnection: close\r\n\r\n"
+	head = head + "X-Forwarded-For: " + ip + "\r\nX-Real-IP: " + ip + "\r\nX-Forwarded-Proto: " + proto + "\r\nConnection: close\r\n\r\n"
 	return write_bytes(b, bytes(head+substr(all, he+4, len(all)))) >= 0
 }
 
@@ -350,6 +360,9 @@ func sync_services(svcs, host, started) {
 	if started["ingress-port"] > 0 && !has(started, "ingress-on") {
 		started["ingress-on"] = 1
 		go listen_ingress(host, started["ingress-port"])
+		if started["ingress-tls-port"] > 0 {
+			go listen_ingress_tls(host, started["ingress-tls-port"], started["ingress-port"])
+		}
 	}
 	for _, sv := range svcs {
 		if sv.port > 0 {
@@ -406,4 +419,102 @@ func run_vmrelay(front, back) {
 			go vm_pair(c, g)
 		}
 	}
+}
+
+// ---- Ingress TLS: terminate here, then hand the plain request to the
+// ingress listener with the client address in a header only it trusts ----
+
+func ingress_secret() (r) {
+	f := home() + "/run/.ingress-secret"
+	v := trim(read_file(f))
+	if v == "" {
+		mkdir(home() + "/run")
+		system("umask 077 && : > " + shq(f))
+		write_file(f, to_hex(rand_bytes(16)))
+		v = trim(read_file(f))
+	}
+	return v
+}
+
+func listen_ingress_tls(host, port, plainport) {
+	ck := split(read_file(home()+"/run/.ingress-tls"), "\n")
+	ctx := 0
+	if len(ck) >= 2 {
+		ctx = tls_server_ctx(ck[0], ck[1])
+	}
+	if ctx == 0 {
+		eprintln("{\"error\":\"ingress TLS: cannot load --ingress-cert/--ingress-key\"}")
+		return
+	}
+	s := listen_on(host, port)
+	if s < 0 {
+		eprintln("{\"error\":\"ingress TLS port busy or not allowed\",\"port\":" + str(port) + "}")
+		return
+	}
+	eprintln("{\"ingress_tls\":" + str(port) + "}")
+	sec := ingress_secret()
+	for {
+		c := accept(s)
+		if c >= 0 {
+			go ingress_tls_conn(ctx, c, host, plainport, sec)
+		}
+	}
+}
+
+func ingress_tls_conn(ctx, c, host, plainport, sec) {
+	ip := peer_addr(c)
+	t := tls_accept(ctx, c)
+	if t == 0 {
+		close(c)
+		return
+	}
+	b := dial(host, plainport)
+	if b < 0 {
+		tls_close(t)
+		return
+	}
+	// the request line first, then our header, then the rest as it comes
+	buf := ""
+	for index(buf, "\r\n") < 0 && len(buf) < 16384 {
+		d := tls_read_bytes(t)
+		if len(d) == 0 {
+			break
+		}
+		buf = buf + bytes_str(d)
+	}
+	i := index(buf, "\r\n")
+	if i < 0 {
+		close(b)
+		tls_close(t)
+		return
+	}
+	write_bytes(b, bytes(substr(buf, 0, i+2)+"X-Colony-Tls: "+sec+" "+ip+"\r\n"+substr(buf, i+2, len(buf))))
+	fin := make(chan int)
+	go tls_down(b, t, c, fin)
+	for {
+		d := tls_read_bytes(t)
+		if len(d) == 0 || write_bytes(b, d) < 0 {
+			break
+		}
+	}
+	sock_shutdown(b, "write")
+	got := <-fin
+	close(b)
+	tls_close(t)
+	got = got
+}
+
+// backend -> client; at the end, wake the client reader (shut its socket's read side)
+func tls_down(b, t, c, fin) {
+	for {
+		d, why := sock_read(b)
+		if why != "" || len(d) == 0 {
+			break
+		}
+		if tls_write_bytes(t, d) < 0 {
+			break
+		}
+	}
+	sock_shutdown(c, "read")
+	fin <- 1
 }

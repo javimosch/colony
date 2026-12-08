@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Ingress over HTTPS: `--ingress-tls-port --ingress-cert --ingress-key` on
+  agent and node; the app sees `X-Forwarded-Proto: https` and the real
+  client address.
 - Volume snapshots: `colony volume snapshot|snapshots|restore|snapshot-delete`;
   point in time (users paused while packed), sha256-checked restore, queued
   to the holding node in a cluster.

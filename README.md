@@ -136,6 +136,22 @@ and Secret volumes:
   1024 need the node to be allowed to bind them (root, or
   `net.ipv4.ip_unprivileged_port_start`).
 
+
+**Ingress over HTTPS:**
+
+```sh
+colony node --ingress-port 8080 --ingress-tls-port 8443 --ingress-cert c.pem --ingress-key k.pem
+```
+
+- The node terminates TLS with that certificate, then routes the request
+  like the plain Ingress.
+- The app sees `X-Forwarded-Proto: https` and the real client address.
+- That address travels in a header signed with the node's secret (a 0600
+  file). A client can't forge it: client-sent forwarding headers are always
+  dropped.
+- One certificate per node: no SNI selection by host, and no ACME or Let's
+  Encrypt. Kubernetes Ingress `tls` sections are still noted, not converted.
+
 ## From Kubernetes YAML
 
 ```sh

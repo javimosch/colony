@@ -107,7 +107,7 @@ func flags_all(a, name) (r) {
 	return out
 }
 
-func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, apiport, ingressport, apiexplicit) {
+func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, apiport, ingressport, apiexplicit, ingresstls) {
 	if apiport > 0 {
 		nsrv := listen_on(addr, apiport)
 		if nsrv < 0 && apiexplicit {
@@ -131,6 +131,7 @@ func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, api
 	eprintln("{\"node\":" + json_quote(name) + ",\"server\":" + json_quote(server_url()) + "}")
 	started := make(map[string]int)
 	started["ingress-port"] = ingressport
+	started["ingress-tls-port"] = ingresstls
 	for {
 		arena {
 			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, cpu_capacity: cpucap, labels: labels, taints: taints, moved: list_dir(home() + "/run/moved"), vols: vol_sizes(), snaps: snap_list(), snapdone: snapdone_list(), api_port: apiport, instances: local_status(name)})
@@ -229,6 +230,7 @@ func help_json() (r) {
 		"\"access whoami\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"promote\":{\"args\":[\"url\"],\"flags\":[],\"auth\":true}," +
 		"\"ha\":{\"args\":[],\"flags\":[],\"auth\":true}," +
+		"\"agent|node --ingress-tls-port\":{\"args\":[],\"flags\":[\"--ingress-tls-port <n>\",\"--ingress-cert <pem>\",\"--ingress-key <pem>\"],\"auth\":false}," +
 		"\"quota delete\":{\"args\":[\"namespace\"],\"flags\":[],\"auth\":true}," +
 		"\"volume delete\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
 		"\"volume snapshot\":{\"args\":[\"name\"],\"flags\":[\"--name <snap>\"],\"auth\":true}," +
@@ -910,7 +912,7 @@ func main() {
 				die(85, "invalid_value", "--label must be key=value", "colony node --name n1 --label zone=eu")
 			}
 		}
-		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc, cc, labels, taints, parse_int(flag(a, "--api-port", "7471")), parse_int(flag(a, "--ingress-port", "0")), has_arg(a, "--api-port"))
+		run_node(flag(a, "--name", ""), parse_int(flag(a, "--interval", "1000")), flag(a, "--addr", "127.0.0.1"), flag(a, "--svc-host", "127.0.0.1"), mc, cc, labels, taints, parse_int(flag(a, "--api-port", "7471")), parse_int(flag(a, "--ingress-port", "0")), has_arg(a, "--api-port"), ingress_tls_setup(a, parse_int(flag(a, "--ingress-port", "0"))))
 	} else if c == "agent" {
 		interval := parse_int(flag(a, "--interval", "200"))
 		if has_arg(a, "--once") {
@@ -921,6 +923,7 @@ func main() {
 		svchost := flag(a, "--svc-host", "127.0.0.1")
 		started := make(map[string]int)
 		started["ingress-port"] = parse_int(flag(a, "--ingress-port", "0"))
+		started["ingress-tls-port"] = ingress_tls_setup(a, started["ingress-port"])
 		go cpu_throttle()
 		for {
 			arena {
@@ -1099,4 +1102,20 @@ func snapdone_list() (r) {
 			r = append(r, f+"!"+w)
 		}
 	}
+}
+
+// --ingress-tls-port N --ingress-cert F --ingress-key F: HTTPS in front of the ingress
+func ingress_tls_setup(a, plainport) (r) {
+	tp := parse_int(flag(a, "--ingress-tls-port", "0"))
+	if tp <= 0 {
+		return 0
+	}
+	ce := flag(a, "--ingress-cert", "")
+	ke := flag(a, "--ingress-key", "")
+	if plainport <= 0 || file_size(ce) <= 0 || file_size(ke) <= 0 {
+		die(80, "invalid_arguments", "--ingress-tls-port needs --ingress-port, --ingress-cert and --ingress-key", "colony agent --ingress-port 8080 --ingress-tls-port 8443 --ingress-cert c.pem --ingress-key k.pem")
+	}
+	mkdir(home() + "/run")
+	write_file(home()+"/run/.ingress-tls", ce+"\n"+ke)
+	return tp
 }
