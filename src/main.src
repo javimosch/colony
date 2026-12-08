@@ -147,6 +147,10 @@ func help_json() (r) {
 		"\"namespaces\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"namespace delete\":{\"args\":[\"namespace\"],\"flags\":[],\"auth\":true}," +
 		"\"quota set\":{\"args\":[\"namespace\"],\"flags\":[\"--pods <n>\",\"--mem <size>\",\"--cpu <cpu>\"],\"auth\":true}," +
+		"\"access create\":{\"args\":[\"name\"],\"flags\":[\"--namespace <ns>\",\"--role view|edit\"],\"auth\":true}," +
+		"\"access revoke\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
+		"\"access list\":{\"args\":[],\"flags\":[],\"auth\":true}," +
+		"\"access whoami\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"quota delete\":{\"args\":[\"namespace\"],\"flags\":[],\"auth\":true}," +
 		"\"volume delete\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
 		"\"volume move\":{\"args\":[\"name\"],\"flags\":[\"--to <node>\"],\"auth\":true}," +
@@ -294,6 +298,31 @@ func main() {
 		} else {
 			println("{\"ok\":true,\"namespace\":" + json_quote(a[3]) + ",\"deleted\":" + json(ns_delete(home(), a[3])) + "}")
 		}
+	} else if c == "access" {
+		if !remote {
+			die(80, "needs_server", "scoped tokens are issued by the server", "COLONY_SERVER=http://ctl:7470 colony access create dev-a --namespace team-a --role edit")
+		}
+		if len(a) > 2 && a[2] == "list" {
+			println(api("GET", "/v1/access", ""))
+			exit(0)
+		}
+		if len(a) > 2 && a[2] == "whoami" {
+			println(api("GET", "/v1/whoami", ""))
+			exit(0)
+		}
+		if len(a) < 4 || !valid_name(a[3]) || (a[2] != "create" && a[2] != "revoke") {
+			die(80, "invalid_arguments", "access create NAME --namespace NS --role view|edit | access revoke NAME | access list | access whoami", "colony access create dev-a --namespace team-a --role edit")
+		}
+		if a[2] == "revoke" {
+			println(api("DELETE", "/v1/access/"+a[3], ""))
+			exit(0)
+		}
+		ans := flag(a, "--namespace", flag(a, "-n", ""))
+		role := flag(a, "--role", "view")
+		if !valid_name(ans) || (role != "view" && role != "edit") {
+			die(80, "invalid_arguments", "access create NAME --namespace NS [--role view|edit]", "colony access create dev-a --namespace team-a --role edit")
+		}
+		println(api("POST", "/v1/access/"+a[3]+"?ns="+ans+"&role="+role, ""))
 	} else if c == "quota" {
 		if len(a) < 4 || (a[2] != "set" && a[2] != "delete") || !valid_name(a[3]) {
 			die(80, "invalid_arguments", "quota set NAMESPACE [--pods N] [--mem SIZE] [--cpu CPU] | quota delete NAMESPACE", "colony quota set team-a --pods 10 --mem 4G --cpu 2")

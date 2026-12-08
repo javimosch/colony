@@ -247,8 +247,27 @@ colony namespace delete team-a
 - `colony convert` keeps `metadata.namespace` and turns a `ResourceQuota`
   into a `colony quota set` line in the notes.
 
-**Limit:** pod names are unique across the whole cluster, not per namespace,
-and there is no per-namespace access control (RBAC).
+**Scoped tokens (access control):**
+
+```sh
+colony access create dev-a --namespace team-a --role edit   # prints the token once
+colony access list            # names, namespaces, roles; never tokens
+colony access revoke dev-a
+COLONY_TOKEN=cns_... colony access whoami
+```
+
+- **view:** the namespace's instances, rollouts and logs. `get` shows only
+  that namespace, whatever `-n` asks for.
+- **edit:** also applies and deletes the namespace's pods, and writes its
+  secrets and configs. It cannot take a pod name held by another namespace.
+  Its pods cannot use `binds`, `tolerations`, `priority` or a spore kernel,
+  and every secret, config and volume they use must be named `NS-...`.
+- Everything else (nodes, export, events, tokens, other namespaces) needs
+  the cluster token and answers 403.
+- The server keeps only the sha256 of each token. Scoped tokens are not in
+  `export`: issue them again after a restore.
+
+**Limit:** pod names are unique across the whole cluster, not per namespace.
 
 ## Volumes
 

@@ -380,7 +380,53 @@ func handle(req) (r) {
 		}
 	}
 	if !authed(req) && !hbok {
-		return jerr("401 Unauthorized", "missing or wrong bearer token")
+		ac := access_for(req)
+		if ac.name == "" {
+			return jerr("401 Unauthorized", "missing or wrong bearer token")
+		}
+		why := scope_check(req, ac)
+		if why != "" {
+			return jerr("403 Forbidden", why)
+		}
+		if req.method == "GET" && path_of(req.path) == "/v1/whoami" {
+			return ok_json("{\"access\":" + json_quote(ac.name) + ",\"namespace\":" + json_quote(ac.namespace) + ",\"role\":" + json_quote(ac.role) + "}")
+		}
+		if req.method == "GET" && path_of(req.path) == "/v1/pods" {
+			// a scoped token sees only its namespace, whatever it asks
+			req.path = "/v1/pods?ns=" + ac.namespace
+		}
+	}
+	if req.method == "GET" && req.path == "/v1/whoami" {
+		return ok_json("{\"access\":\"cluster\",\"namespace\":\"\",\"role\":\"admin\"}")
+	}
+	if index(req.path, "/v1/access") == 0 {
+		an := param(path_of(req.path), "/v1/access/")
+		if req.method == "GET" && req.path == "/v1/access" {
+			return ok_json(access_list())
+		}
+		if !valid_name(an) {
+			return jerr("400 Bad Request", "access name must be [a-z0-9-]{1,48}")
+		}
+		if req.method == "POST" {
+			ans := query(req, "ns")
+			role := query(req, "role")
+			if !valid_name(ans) || (role != "view" && role != "edit") {
+				return jerr("400 Bad Request", "needs ns=NAMESPACE and role=view|edit")
+			}
+			t := "cns_" + to_hex(rand_bytes(24))
+			mkdir(sdir() + "/access")
+			system("umask 077 && : > " + shq(sdir()+"/access/"+an+".json"))
+			durable_write(sdir()+"/access/"+an+".json", json(Access{name: an, namespace: ans, role: role, hash: sha256(t)}))
+			emit_event(sdir(), "Normal", "AccessCreated", an, role+" on namespace "+ans)
+			return ok_json("{\"ok\":true,\"access\":" + json_quote(an) + ",\"namespace\":" + json_quote(ans) + ",\"role\":" + json_quote(role) + ",\"token\":" + json_quote(t) + "}")
+		}
+		if req.method == "DELETE" {
+			if remove(sdir()+"/access/"+an+".json") != 0 {
+				return jerr("404 Not Found", "no access "+an)
+			}
+			emit_event(sdir(), "Normal", "AccessRevoked", an, "token revoked")
+			return ok_json("{\"ok\":true,\"revoked\":" + json_quote(an) + "}")
+		}
 	}
 	if index(req.path, "/v1/tokens") == 0 {
 		nm := param(req.path, "/v1/tokens/")
@@ -1106,4 +1152,135 @@ func by_priority(want) (r) {
 		}
 	}
 	return out
+}
+
+// ---- access: tokens scoped to one namespace (RBAC) ----
+
+// a scoped token; only the sha256 of the token is kept
+type Access struct {
+	name string
+	namespace string
+	role string
+	hash string
+}
+
+func access_for(req) (r) {
+	h := header(req, "Authorization")
+	none := Access{name: "", namespace: "", role: "", hash: ""}
+	if index(h, "Bearer ") != 0 || len(h) < 20 {
+		return none
+	}
+	want := sha256(substr(h, 7, len(h)))
+	for _, f := range list_dir(sdir() + "/access") {
+		a := parse(read_file(sdir()+"/access/"+f), Access{})
+		if a.hash != "" && a.hash == want {
+			return a
+		}
+	}
+	return none
+}
+
+// a name this namespace owns: NS-anything
+func ns_owns(ns, n) (r) {
+	return index(n, ns+"-") == 0 && len(n) > len(ns)+1
+}
+
+func pod_ns_of(name) (r) {
+	raw := read_file(sdir() + "/pods/" + name + ".json")
+	if raw == "" {
+		return ""
+	}
+	return ns_of(parse(raw, Pod{}))
+}
+
+// the namespace an instance belongs to ("" when unknown)
+func inst_ns(inst) (r) {
+	for _, a := range expand_on(load_pods_in(sdir()+"/pods"), daemon_nodes()) {
+		if a.inst == inst {
+			return ns_of(a.pod)
+		}
+	}
+	return ""
+}
+
+// "" when a scoped token may make this request; otherwise why not
+func scope_check(req, ac) (r) {
+	ns := ac.namespace
+	edit := ac.role == "edit"
+	pth := path_of(req.path)
+	if req.method == "GET" && pth == "/v1/whoami" {
+		return ""
+	}
+	if req.method == "GET" && pth == "/v1/pods" {
+		return ""
+	}
+	if req.method == "GET" && index(pth, "/v1/rollout/") == 0 {
+		if pod_ns_of(param(pth, "/v1/rollout/")) != ns {
+			return "pod not in namespace " + ns
+		}
+		return ""
+	}
+	if req.method == "GET" && index(pth, "/v1/logs/") == 0 {
+		if inst_ns(param(pth, "/v1/logs/")) != ns {
+			return "instance not in namespace " + ns
+		}
+		return ""
+	}
+	if !edit {
+		return "role view is read-only"
+	}
+	if req.method == "PUT" && pth == "/v1/pods" {
+		if check_pod(req.body) != "" {
+			return ""
+		}
+		p := parse(req.body, Pod{})
+		if ns_of(p) != ns {
+			return "this token may only apply pods with namespace " + ns
+		}
+		held := pod_ns_of(p.name)
+		if held != "" && held != ns {
+			return "pod name " + p.name + " is taken in another namespace"
+		}
+		if len(p.binds) > 0 || len(p.tolerations) > 0 || p.priority != 0 || p.runtime == "spore" && p.oci == "" {
+			return "binds, tolerations, priority and spore kernels need the cluster token"
+		}
+		for _, k := range store_refs(p) {
+			if !ns_owns(ns, replace(k, "cfg.", "")) {
+				return "secrets and configs used by namespace " + ns + " must be named " + ns + "-..."
+			}
+		}
+		for _, v := range p.volumes {
+			if !ns_owns(ns, vol_base(v)) {
+				return "volumes of namespace " + ns + " must be named " + ns + "-..."
+			}
+		}
+		return ""
+	}
+	if req.method == "DELETE" && index(pth, "/v1/pods/") == 0 {
+		if pod_ns_of(param(pth, "/v1/pods/")) != ns {
+			return "pod not in namespace " + ns
+		}
+		return ""
+	}
+	if (req.method == "PUT" || req.method == "DELETE") && (index(pth, "/v1/secrets/") == 0 || index(pth, "/v1/configs/") == 0) {
+		sn := param(pth, "/v1/secrets/")
+		if index(pth, "/v1/configs/") == 0 {
+			sn = param(pth, "/v1/configs/")
+		}
+		if !ns_owns(ns, sn) {
+			return "this token may only write secrets and configs named " + ns + "-..."
+		}
+		return ""
+	}
+	return "needs the cluster token"
+}
+
+func access_list() (r) {
+	out := []Access{}
+	for _, f := range sort(list_dir(sdir() + "/access")) {
+		a := parse(read_file(sdir()+"/access/"+f), Access{})
+		a.hash = ""
+		out = append(out, a)
+	}
+	return json(out)
 }

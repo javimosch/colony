@@ -16,7 +16,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 - **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
 - **Sidecars:** each sidecar becomes its own pod.
 
-## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% at v1.8.0, about 73% now
+## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% at v1.8.0, about 74% now
 
 | Kubernetes feature | colony at v1.5.0 (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
@@ -28,7 +28,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 | Scheduling | labels (`node_selector`), memory and cpu fit, spreading, `max_per_node`, cordon/drain, taints and tolerations (NoSchedule, NoExecute eviction), pod affinity and anti-affinity by pod name with a topology label, preferred labels, priority ordering; no preemption, no weights, no topologySpreadConstraints skew | ~75% (45%) |
 | CronJob | cron `schedule` (5 fields and macros), `tz`, `concurrency` Forbid/Replace, catch-up of missed runs, `colony cron` to check a schedule, `convert` keeps all three; no Allow (one run at a time), no suspend, no job history limits | ~80% (40%) |
 | CPU / memory limits | memory and cpu requests scheduled against node capacity; memory capped; cpu capped (`cpu.max`) only where the cgroup cpu controller is delegated, not in spore VMs | ~55% (40%) |
-| Ops | events, remote logs, Prometheus `/metrics`, TLS + node join tokens, export/import, namespaces with quotas (pods, memory, CPU) and `NAME.NS.svc.cluster.local` names; pod names are cluster-wide, one control-plane server, no HA, no RBAC | ~50% (40%) |
+| Ops | events, remote logs, Prometheus `/metrics`, TLS + node join tokens, export/import, namespaces with quotas (pods, memory, CPU) and `NAME.NS.svc.cluster.local` names, namespace-scoped tokens (view/edit); pod names are cluster-wide, fixed roles (no Role objects), one control-plane server, no HA | ~60% (40%) |
 | Networking (Services, DNS, Ingress) | TCP port on every node (like NodePort); cluster IPs (127.77/16) and pod IPs (127.78/16) served by each node's proxy, names resolve to them, a service port shared across services, `*_SERVICE_HOST/PORT`; HTTP Ingress by host and path (`convert` maps Ingress); live `/colony/services.env`. Loopback-only (host-network pods), no TLS at the ingress, no network policies | ~65% (20%) |
 | StatefulSet | `kind: stateful`: stable names (name-0 ...), ordered start (each waits for the previous to be Running and ready), a volume per replica (data-name-0, pinned to its node), each replica's address in `/colony/services.env`; no per-replica DNS name, no partitioned rollouts, no PersistentVolumes | ~70% (30%) |
 | Volumes | host binds, node-pinned named volumes (directories, or ext4 disks for `oci` pods, up to four per VM), sub-directory mounts (subPath), scratch dirs (emptyDir), list with sizes and users, delete, move between live nodes with a checksum; config/secret files; no storage drivers, replication or quotas | ~55% (25%) |

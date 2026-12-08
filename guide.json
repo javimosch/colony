@@ -74,7 +74,8 @@
     "volumes | volume move NAME --to NODE | volume delete NAME | volume release NAME": "volumes: list (node, size_kb, used_by). move: stop its pods, copy to NODE (sha256-checked), rebind, remove the old copy. delete: remove the data (refused while in use). release: drop only the binding",
     "get [-n NAMESPACE]": "instances, optionally of one namespace",
     "namespaces | namespace delete NS": "namespaces with pod and instance counts and quota; delete removes all its pods and its quota",
-    "quota set NS [--pods N] [--mem SIZE] [--cpu CPU] | quota delete NS": "per-namespace caps summed over its pods, checked at apply (exit 103 quota_exceeded); pods need mem/cpu under a mem/cpu quota; pod names stay cluster-unique"
+    "quota set NS [--pods N] [--mem SIZE] [--cpu CPU] | quota delete NS": "per-namespace caps summed over its pods, checked at apply (exit 103 quota_exceeded); pods need mem/cpu under a mem/cpu quota; pod names stay cluster-unique",
+    "access create NAME --namespace NS --role view|edit | access revoke NAME | access list | access whoami": "namespace-scoped tokens (server only, stored as sha256). view: get/rollout/logs of NS. edit: also apply/delete NS pods and NS-... secrets/configs; pods may not use binds, tolerations, priority or spore kernels, and must reference only NS-... secrets, configs and volumes. Other routes: 403"
   },
   "examples": [
     {

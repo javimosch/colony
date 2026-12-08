@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Access control: `colony access create NAME --namespace NS --role
+  view|edit`, `access list|revoke|whoami`. Tokens are scoped to one
+  namespace and stored only as a sha256; edit tokens cannot reach host binds,
+  tolerations, priority, or secrets, configs and volumes outside `NS-...`.
 - Namespaces: pod `namespace`, `colony get -n`, `colony namespaces`,
   `colony namespace delete`, services named `NAME.NS` and
   `NAME.NS.svc.cluster.local`; quotas (`colony quota set NS --pods --mem
