@@ -18,10 +18,15 @@ printf '{"name":"w","cmd":["sh","-c","exec sleep 300 # colony-mntest-%s"],"repli
 waitfor '[ "$(on a)" -eq 4 ]' && [ "$(on b)" -eq 0 ] && ok "cordoned node gets nothing new" || ko "cordon: a=$(on a) b=$(on b)"
 $C uncordon b >/dev/null; sleep 0.6
 [ "$(on b)" -eq 0 ] && ok "uncordon does not move running work" || ko "uncordon moved"
-before=$(pgrep -f "colony-mntest-$$" | wc -l)
+# count only settled processes: an instance's launch shell carries the same
+# command line for a moment before it execs, so take two equal samples
+procs() { pgrep -f "colony-mntest-$$" | wc -l; }
+steady() { p1=$(procs); sleep 0.5; p2=$(procs); [ "$p1" = "$p2" ] && echo $p2 || echo x; }
+before=x; i=0; while [ "$before" = x ] && [ $i -lt 10 ]; do before=$(steady); i=$((i+1)); done
 out=$($C drain a); echo "$out" | grep -q '"evicted":4' && ok "drain evicts 4" || ko "drain: $out"
 waitfor '[ "$(on b)" -eq 4 ] && [ "$(on a)" -eq 0 ]' && ok "drained instances run on b, none left on a" || ko "after drain a=$(on a) b=$(on b)"
-sleep 2; after=$(pgrep -f "colony-mntest-$$" | wc -l)
+# a duplicate would never go away, so the count must come back to before
+after=x; i=0; while [ "$after" != "$before" ] && [ $i -lt 10 ]; do sleep 0.3; after=$(steady); i=$((i+1)); done
 [ "$after" -eq "$before" ] && ok "no duplicates after drain ($after procs)" || ko "proc count $before -> $after"
 $C cordon zz/x >/dev/null 2>&1; [ $? = 80 ] && ok "bad node name refused" || ko "bad name"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }
