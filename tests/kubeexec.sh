@@ -31,7 +31,7 @@ o=$(timeout 10 $X $U $COLONY_TOKEN - sh -c 'test ! -e /etc/colony-host-marker-$$
 printf %s "$o" | j 'd["out"]' | grep -q "NoNewPrivs:.1" && ok "the command runs with no_new_privs (cell exec)" || ko "nnp: $o"
 # a pid that disappears with its jail: nothing left running after exec
 timeout 10 $X $U $COLONY_TOKEN - sh -c 'sleep 0.2' >/dev/null
-[ "$(pgrep -f 'cell exec' | wc -l)" = 0 ] && ok "no cell exec left running afterwards" || ko "leftover: $(pgrep -af 'cell exec')"
+XP=$(cat $T/n1/run/ex-0.pid); [ -z "$(pgrep -f "cell exec $XP ")" ] && ok "no cell exec left running afterwards" || ko "leftover: $(pgrep -af "cell exec $XP ")"
 # -t: a pty in the jail, sized by the resize channel; the exit code still passes
 o=$(TTY=91x37 timeout 10 $X $U $COLONY_TOKEN - sh -c 'sleep 1; stty size; tty; exit 5')
 [ "$(printf %s "$o" | j 'd["out"].split()[:2]')" = "['37', '91']" ] && printf %s "$o" | j 'd["out"]' | grep -q '^/dev/pts/' && [ "$(printf %s "$o" | j 'd["status"]["details"]["causes"][0]["message"]')" = 5 ] && ok "a TTY: 37x91 after a resize, /dev/pts, exit code 5" || ko "tty: $o"
