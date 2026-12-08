@@ -45,7 +45,7 @@ forwarding (S4) and a second disk (S5) before `colony convert` (S6) is worth
 building. spore has no security review and was not tested against a hostile
 guest: a VM pod is not a stronger boundary than a cell jail until it has been.
 
-## Update (unreleased): nginx as a VM service
+## Update (v1.1.0): nginx as a VM service
 
 The services no-go is lifted with a workaround inside colony, without changing
 spore. The guest init keeps connections open out to the node through

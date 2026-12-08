@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 KVM guests are a second runtime class, still a spike (M19).
 
-**Status: v1.0.0 (M0–M20).** Not
+**Status: v1.1.0 (M0–M20, nginx in spore VMs).** Not
 Kubernetes-compatible, no security review: 1.0 freezes the CLI, the pod spec and the HTTP API, it is not a security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -44,11 +44,11 @@ chmod +x colony && sudo mv colony /usr/local/bin/
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
 
-## VM pods with spore (M19 spike; services: unreleased)
+## VM pods with spore (M19 spike, services since v1.1)
 
 `runtime: "spore"` runs the pod in its own KVM guest through
 [spore](https://github.com/javimosch/spore) (`COLONY_SPORE` names the binary).
-On master (not yet released) a VM pod can also be a service. This runs nginx in
+Since v1.1 a VM pod can also be a service. This runs nginx in
 two KVM guests behind one colony service port
 ([examples/nginx-spore.json](examples/nginx-spore.json)):
 
