@@ -9,7 +9,7 @@ K=${COLONY_SPIKE_KERNEL:-$HOME/.cache/colony-spike/x/boot/vmlinuz-6.8.0-151-gene
 export COLONY_SPORE=${COLONY_SPORE:-$HOME/ai/spore/build/spore}
 if [ ! -r "$K" ] || [ ! -x "$COLONY_SPORE" ] || [ ! -w /dev/kvm ] || ! command -v python3 >/dev/null || ! command -v mkfs.ext4 >/dev/null || ! command -v debugfs >/dev/null; then echo "skipped: no kernel/spore/kvm/python3/mkfs.ext4/debugfs"; echo PASS; exit 0; fi
 mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER; T=$COLONY_HOME
-RP=$(( 42000 + $$ % 5000 ))
+RP=$("$(dirname "$0")/freeport")
 python3 $TD/fake-registry.py $RP & RG=$!
 trap 'kill $AG $RG 2>/dev/null' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }

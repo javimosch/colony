@@ -35,7 +35,7 @@ printf '{"name":"b","cmd":["true"],"files":["/data/x=config:a"],"volumes":["v:/d
 $C apply -f $T/b.json >/dev/null 2>&1; [ $? = 85 ] && ok "files and a volume on the same directory refused" || ko "overlap accepted"
 kill $AG
 # cluster: the node gets the config it needs from the server
-PORT=$(( 26000 + $$ % 8000 )); export COLONY_TOKEN=f-$$ COLONY_SERVER=http://127.0.0.1:$PORT
+PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=f-$$ COLONY_SERVER=http://127.0.0.1:$PORT
 COLONY_HOME=$T/s $C serve --port $PORT 2>/dev/null & PIDS="$PIDS $!"; sleep 0.3
 COLONY_HOME=$T/n $C node --name n1 --interval 200 2>/dev/null & PIDS="$PIDS $!"
 printf 'mode = cluster\n' | $C config set cl-conf >/dev/null

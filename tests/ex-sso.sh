@@ -11,7 +11,7 @@ C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 PB=${PORTIER_BIN:-$HOME/ai/portier/portier}; IB=${IDP_BIN:-$HOME/ai/machin-idp/machin-idp}
 { [ -x "$PB" ] && [ -x "$IB" ]; } || { echo "skipped: no portier/machin-idp binary"; echo PASS; exit 0; }
 mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER; T=$COLONY_HOME
-export COLONY_PORT_BASE=$(( 30000 + $$ % 3000 * 4 )); PS=$(( 50000 + $$ % 5000 )); IS=$(( PS + 7 ))
+export COLONY_PORT_BASE=$(( 30000 + $$ % 3000 * 4 )); PS=$("$(dirname "$0")/freeport"); IS=$(( PS + 7 ))
 trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "$T/" 2>/dev/null' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { i=0; while [ $i -lt 75 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }

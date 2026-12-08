@@ -11,7 +11,7 @@ $C feedback >/dev/null 2>&1; [ $? = 80 ] && ok "empty feedback -> 80" || ko "emp
 # a release dir with the current build; an "old" binary to update
 mkdir -p $T/rel $T/bin; cp $C $T/rel/colony-linux-amd64; (cd $T/rel && sha256sum colony-linux-amd64 > SHA256SUMS.txt)
 cp $C $T/bin/colony; printf 'x' >> $T/bin/colony
-HPORT=$(( 41000 + $$ % 5000 )); python3 -m http.server $HPORT --bind 127.0.0.1 --directory $T/rel >/dev/null 2>&1 & HP=$!; sleep 0.5
+HPORT=$("$(dirname "$0")/freeport"); python3 -m http.server $HPORT --bind 127.0.0.1 --directory $T/rel >/dev/null 2>&1 & HP=$!; sleep 0.5
 export COLONY_UPDATE_URL=http://127.0.0.1:$HPORT
 $T/bin/colony update --check >/dev/null; [ $? = 5 ] && ok "--check: update available (5)" || ko "check"
 $T/bin/colony update | grep -q '"updated":true' && ok "update swaps" || ko "update"

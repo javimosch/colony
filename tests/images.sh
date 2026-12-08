@@ -15,7 +15,7 @@ grep -q "hello from /app v1" $T/logs/img-0.log && ok "image mounted at /app as w
 grep -q WRITABLE $T/logs/img-0.log && ko "image is read-only" || ok "image is read-only"
 [ -d "$T/images/$SHA" ] && ok "unpacked under its sha256" || ko "content-addressed dir"
 # URL image with wrong sha -> reason, not a crash
-PORT=$(( 22000 + $$ % 8000 )); python3 -m http.server $PORT --bind 127.0.0.1 --directory $T >/dev/null 2>&1 & HP=$!
+PORT=$("$(dirname "$0")/freeport"); python3 -m http.server $PORT --bind 127.0.0.1 --directory $T >/dev/null 2>&1 & HP=$!
 sleep 0.5
 printf '{"name":"bad","cmd":["sh","run.sh"],"image":"http://127.0.0.1:%s/app.tgz","image_sha256":"%064d"}' $PORT 0 > $T/b.json
 $C apply -f $T/b.json >/dev/null; sleep 1.5

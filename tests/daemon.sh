@@ -16,7 +16,7 @@ printf '{"name":"agent","kind":"daemon","cmd":["sleep","60"]}' > $T/a.json; $C a
 $C agent --interval 50 2>/dev/null & AG=$!
 waitfor 'st agent-local | grep -q Running' && ok "local: one instance, agent-local" || ko "local: $($C get)"
 kill $AG
-PORT=$(( 33000 + $$ % 5000 )); export COLONY_TOKEN=d-$$ COLONY_SERVER=http://127.0.0.1:$PORT
+PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=d-$$ COLONY_SERVER=http://127.0.0.1:$PORT
 COLONY_HOME=$T/s $C serve --port $PORT 2>/dev/null & PIDS="$PIDS $!"; sleep 0.3
 COLONY_HOME=$T/n1 $C node --name n1 --label role=edge --interval 100 2>/dev/null & PIDS="$PIDS $!"
 COLONY_HOME=$T/n2 $C node --name n2 --interval 100 2>/dev/null & PIDS="$PIDS $!"

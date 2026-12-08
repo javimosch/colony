@@ -10,7 +10,7 @@ fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 st() { $C get | grep -o "\"name\":\"$1\"[^}]*" ; }
 nodeof() { st $1 | grep -o '"node":"[a-z0-9-]*"' | cut -d'"' -f4; }
 waitfor() { i=0; while [ $i -lt 60 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
-PORT=$(( 35000 + $$ % 5000 )); export COLONY_TOKEN=t-$$ COLONY_SERVER=http://127.0.0.1:$PORT
+PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=t-$$ COLONY_SERVER=http://127.0.0.1:$PORT
 COLONY_HOME=$T/s $C serve --port $PORT 2>/dev/null & PIDS="$PIDS $!"; sleep 0.3
 COLONY_HOME=$T/a $C node --name a --label zone=eu --label disk=ssd --interval 100 2>/dev/null & PIDS="$PIDS $!"
 COLONY_HOME=$T/b $C node --name b --label zone=eu --interval 100 2>/dev/null & PIDS="$PIDS $!"

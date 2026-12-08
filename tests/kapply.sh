@@ -61,7 +61,7 @@ run() {
   $C apply -f $T/bad.yaml >/dev/null 2>&1; rc=$?; [ $rc -ne 0 ] && ! $C secret list | grep -q never && ok "$w: an invalid workload stops everything (exit $rc, no secret written)" || ko "$w atomic"
 }
 run local
-PORT=$(( 38000 + $$ % 5000 )); export COLONY_TOKEN=ka-$$ COLONY_SERVER=http://127.0.0.1:$PORT
+PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=ka-$$ COLONY_SERVER=http://127.0.0.1:$PORT
 COLONY_HOME=$T/s $C serve --port $PORT 2>/dev/null & PIDS="$PIDS $!"; waitfor "curl -s -m 1 $COLONY_SERVER/_health >/dev/null"
 COLONY_HOME=$T/n1 $C node --name n1 --interval 100 2>/dev/null & PIDS="$PIDS $!"
 waitfor '$C nodes | grep -q Ready'

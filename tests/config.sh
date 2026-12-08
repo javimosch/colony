@@ -26,7 +26,7 @@ printf '{"name":"b","cmd":["x"],"env":["lower=1"]}' > $T/b.json; $C apply -f $T/
 kill $PIDS; PIDS=""; sleep 0.5; pkill -f "colony-ctest-$$"; sleep 0.3
 
 # cluster: the server ships only referenced secrets to the node that needs them
-PORT=$(( 23000 + $$ % 8000 )); export COLONY_TOKEN=c-$$ COLONY_SERVER=http://127.0.0.1:$PORT
+PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=c-$$ COLONY_SERVER=http://127.0.0.1:$PORT
 COLONY_HOME=$T/s $C serve --port $PORT 2>/dev/null & PIDS="$PIDS $!"; sleep 0.3
 COLONY_HOME=$T/n $C node --name n --interval 200 2>/dev/null & PIDS="$PIDS $!"
 printf 'cluster-pw' | $C secret set db-pass >/dev/null

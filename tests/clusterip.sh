@@ -17,7 +17,7 @@ trap cleanup EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 st() { $C get | grep -o "\"name\":\"$1\"[^}]*" ; }
 waitfor() { i=0; while [ $i -lt 75 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
-B=$(( 40000 + $$ % 5000 )); SP=$(( 20000 + $$ % 5000 ))
+B=$("$(dirname "$0")/freeport" 96); SP=$(( B + 48 ))
 srv() { printf '{"name":"%s","expose":%s,"port":%s,"net":"host","cmd":["sh","-c","mkdir -p /tmp/w && echo %s > /tmp/w/id && cd /tmp/w && exec python3 -m http.server --bind 127.0.0.1 $PORT"],"ready":["sh","-c","curl -sf http://127.0.0.1:$PORT/id"],"probe_every_ms":200}' $1 $2 $SP $3 > $T/$1.json; $C apply -f $T/$1.json >/dev/null; }
 srv alpha $B ALPHA; srv beta $((B+1)) BETA
 $C agent --interval 100 2>/dev/null & AG=$!
@@ -35,7 +35,7 @@ printf '{"name":"x","cmd":["x"],"port":80}' > $T/x.json; $C apply -f $T/x.json >
 for p in alpha beta cli; do $C delete $p >/dev/null 2>&1; done; sleep 0.6
 kill $AG; AG=""
 # a port something else holds is skipped
-PB=$(( 46000 + $$ % 3000 )); python3 -m http.server --bind 127.0.0.1 $PB >/dev/null 2>&1 & HS=$!; sleep 0.4
+PB=$("$(dirname "$0")/freeport" 64); python3 -m http.server --bind 127.0.0.1 $PB >/dev/null 2>&1 & HS=$!; sleep 0.4
 printf '{"name":"pb","expose":%s,"net":"host","cmd":["sleep","30"]}' $((B+7)) > $T/pb.json
 COLONY_PORT_BASE=$PB $C apply -f $T/pb.json >/dev/null; COLONY_PORT_BASE=$PB $C agent --once >/dev/null 2>&1
 [ "$(cat $T/l/run/pb-0.port)" = $((PB+1)) ] && ok "a port held by another process is skipped ($PB busy -> $((PB+1)))" || ko "busy port: $(cat $T/l/run/pb-0.port)"

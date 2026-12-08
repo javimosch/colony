@@ -11,7 +11,7 @@ PIDS=""
 trap 'kill $PIDS 2>/dev/null' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { i=0; while [ $i -lt 75 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
-P=$(( 38000 + $$ % 5000 )); S=$((P+1)); export COLONY_TOKEN=ha-$$-token COLONY_NODE_TIMEOUT_MS=1500
+P=$("$(dirname "$0")/freeport"); S=$((P+1)); export COLONY_TOKEN=ha-$$-token COLONY_NODE_TIMEOUT_MS=1500
 PU=http://127.0.0.1:$P; SU=http://127.0.0.1:$S; export COLONY_SERVER=$PU,$SU
 COLONY_HOME=$T/p $C serve --port $P 2>/dev/null & PP=$!; PIDS="$PIDS $PP"
 waitfor "curl -s -m 1 $PU/_health >/dev/null"

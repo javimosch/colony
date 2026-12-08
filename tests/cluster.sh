@@ -6,7 +6,7 @@ mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); PIDS=""
 cleanup() { for p in $PIDS; do kill $p 2>/dev/null; done; sleep 0.3; pkill -f "colony-test-$$" 2>/dev/null; }
 trap cleanup EXIT
 export COLONY_TOKEN=t-$$ COLONY_NODE_TIMEOUT_MS=2000
-PORT=$(( 20000 + $$ % 20000 ))
+PORT=$("$(dirname "$0")/freeport")
 fails=0
 ok() { echo "ok   $1"; }
 ko() { echo "FAIL $1"; fails=$((fails+1)); }

@@ -7,7 +7,7 @@ set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 command -v python3 >/dev/null || { echo "skipped: no python3"; echo PASS; exit 0; }
 mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER; T=$COLONY_HOME
-export COLONY_PORT_BASE=$(( 30000 + $$ % 3000 * 4 )); AP=$(( 50000 + $$ % 5000 )); LP=$(( AP + 5 )); TP=$(( AP + 9 ))
+export COLONY_PORT_BASE=$(( 30000 + $$ % 3000 * 4 )); AP=$("$(dirname "$0")/freeport"); LP=$(( AP + 5 )); TP=$(( AP + 9 ))
 trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "colony-ntest-$$"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { i=0; while [ $i -lt 60 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }

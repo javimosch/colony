@@ -10,7 +10,7 @@ cleanup() { for p in web api shop down; do $C delete $p >/dev/null 2>&1; done; [
 trap cleanup EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { i=0; while [ $i -lt 75 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
-B=$(( 42000 + $$ % 5000 )); IP=$(( B + 50 ))
+B=$("$(dirname "$0")/freeport" 64); IP=$(( B + 50 ))
 srv() { printf '{"name":"%s","expose":%s,"net":"host","ingress":%s,"cmd":["sh","-c","mkdir -p /tmp/w/api && echo %s > /tmp/w/id && echo %s > /tmp/w/api/id && cd /tmp/w && exec python3 -m http.server --bind 127.0.0.1 $PORT"],"ready":["sh","-c","curl -sf http://127.0.0.1:$PORT/id"],"probe_every_ms":200}' $1 $2 "$3" $4 $4 > $T/$1.json; $C apply -f $T/$1.json >/dev/null || ko "apply $1"; }
 srv web $B '["/"]' WEB; srv api $((B+1)) '["/api"]' API; srv shop $((B+2)) '["shop.test/","*.shop.test/"]' SHOP
 printf '{"name":"down","expose":%s,"net":"host","ingress":["down.test/"],"cmd":["sleep","60"],"ready":["false"],"probe_every_ms":200}' $((B+3)) > $T/down.json; $C apply -f $T/down.json >/dev/null

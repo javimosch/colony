@@ -27,11 +27,11 @@ run() {
 }
 run local
 # host names: NAME.NS on a service, from the agent's view
-printf '{"name":"web","namespace":"shop","net":"host","expose":%s,"cmd":["sleep","60"]}' $(( 32000 + $$ % 1000 )) > $T/w.json; $C apply -f $T/w.json >/dev/null
+printf '{"name":"web","namespace":"shop","net":"host","expose":%s,"cmd":["sleep","60"]}' $("$(dirname "$0")/freeport") > $T/w.json; $C apply -f $T/w.json >/dev/null
 $C agent --interval 50 2>/dev/null & AG=$!
 waitfor 'grep -q " web web.colony web.shop web.shop.svc.cluster.local" $T/l/view/hosts 2>/dev/null' && ok "service names: web.shop and web.shop.svc.cluster.local" || ko "hosts: $(cat $T/l/view/hosts 2>&1)"
 $C delete web >/dev/null; waitfor '! $C get | grep -q web-0'; kill $AG; AG=""
-PORT=$(( 38000 + $$ % 5000 )); export COLONY_TOKEN=ns-$$ COLONY_SERVER=http://127.0.0.1:$PORT
+PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=ns-$$ COLONY_SERVER=http://127.0.0.1:$PORT
 COLONY_HOME=$T/s $C serve --port $PORT 2>/dev/null & PIDS="$PIDS $!"; waitfor "curl -s -m 1 $COLONY_SERVER/_health >/dev/null"
 COLONY_HOME=$T/n1 $C node --name n1 --interval 100 2>/dev/null & PIDS="$PIDS $!"
 waitfor '$C nodes | grep -q Ready'

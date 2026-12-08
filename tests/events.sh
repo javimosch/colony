@@ -6,7 +6,7 @@ mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); PIDS=""
 trap 'for p in $PIDS; do kill $p 2>/dev/null; done; sleep 0.3; pkill -f "colony-etest-$$"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { i=0; while [ $i -lt 50 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
-PORT=$(( 27000 + $$ % 8000 )); export COLONY_TOKEN=e-$$ COLONY_SERVER=http://127.0.0.1:$PORT COLONY_NODE_TIMEOUT_MS=1500
+PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=e-$$ COLONY_SERVER=http://127.0.0.1:$PORT COLONY_NODE_TIMEOUT_MS=1500
 COLONY_HOME=$T/s $C serve --port $PORT 2>/dev/null & PIDS="$PIDS $!"; sleep 0.3
 COLONY_HOME=$T/a $C node --name a --interval 200 2>/dev/null & NA=$!; PIDS="$PIDS $NA"
 waitfor '$C events | grep -q "\"reason\":\"NodeReady\",\"object\":\"a\""' && ok "NodeReady" || ko "NodeReady: $($C events)"

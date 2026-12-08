@@ -31,7 +31,7 @@ for bad in '"volumes":["d/../x:/x"]' '"volumes":["d//x:/x"]' '"scratch":["/tmp"]
   printf '{"name":"x","cmd":["x"],%s}' "$bad" > $T/x.json; $C apply -f $T/x.json >/dev/null 2>&1; [ $? = 85 ] || ko "accepted $bad"; done; ok "bad subPath and scratch refused"
 kill $AG; AG=""
 # cluster: move a volume between nodes
-PORT=$(( 38000 + $$ % 5000 )); export COLONY_TOKEN=v-$$ COLONY_SERVER=http://127.0.0.1:$PORT
+PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=v-$$ COLONY_SERVER=http://127.0.0.1:$PORT
 COLONY_HOME=$T/s $C serve --port $PORT 2>/dev/null & PIDS="$PIDS $!"; sleep 0.3
 COLONY_HOME=$T/n1 $C node --name n1 --interval 100 --api-port $((PORT+1)) 2>$T/n1.err & PIDS="$PIDS $!"
 COLONY_HOME=$T/n2 $C node --name n2 --interval 100 --api-port $((PORT+2)) 2>$T/n2.err & PIDS="$PIDS $!"
@@ -42,8 +42,8 @@ waitfor 'st db-0 | grep -q Running'
 FROM=$(st db-0 | grep -o '"node":"n[12]"' | cut -d'"' -f4); TO=n1; [ "$FROM" = n1 ] && TO=n2
 waitfor '[ -f $T/$FROM/volumes/store/born ]'; SUM=$(sha256sum < $T/$FROM/volumes/store/born)
 r=$($C volume move store --to $FROM 2>&1); echo "$r" | grep -q "already on" && ok "move to the same node refused" || ko "same node: $r"
-$C volume move store --to $TO >/dev/null || ko "move"
-waitfor 'st db-0 | grep -q Running && st db-0 | grep -q "\"node\":\"$TO\""'
+$C volume move store --to $TO >/dev/null || ko "move"; MV0=$(date +%s%N)
+waitfor 'st db-0 | grep -q Running && st db-0 | grep -q "\"node\":\"$TO\""'; echo "     move took $(( ($(date +%s%N)-MV0)/1000000 )) ms"
 st db-0 | grep -q "\"node\":\"$TO\"" && st db-0 | grep -q Running && [ "$(sha256sum < $T/$TO/volumes/store/born)" = "$SUM" ] && [ "$(grep -c . $T/$TO/volumes/store/d/log)" -ge 2 ] && ok "moved $FROM -> $TO: data intact (sha256), the pod runs on $TO with its history" || ko "move: $(st db-0) $(ls $T/$TO/volumes 2>&1)"
 waitfor '[ ! -e $T/$FROM/volumes/store ]' && ok "the copy on $FROM is removed after the move" || ko "old copy: $(ls $T/$FROM/volumes)"
 $C volumes | grep -q "\"name\":\"store\",\"node\":\"$TO\"" && $C events 2>/dev/null | grep -q VolumeMoved && ok "binding and events follow (VolumeMoved)" || ko "binding: $($C volumes)"

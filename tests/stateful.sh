@@ -8,7 +8,7 @@ AG=""; PIDS=""; trap 'kill $AG $PIDS 2>/dev/null' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 st() { $C get | grep -o "\"name\":\"$1\"[^}]*" ; }
 waitfor() { i=0; while [ $i -lt 75 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
-P=$(( 30000 + $$ % 5000 ))
+P=$("$(dirname "$0")/freeport")
 printf '{"name":"db","kind":"stateful","replicas":3,"volumes":["data:/data"],"expose":%s,"net":"host","cmd":["sh","-c","hostname > /data/id; exec sleep 60"],"ready":["test","-f","%s/go"],"probe_every_ms":100}' $P $T > $T/a.json
 $C apply -f $T/a.json >/dev/null || ko "apply"
 $C agent --interval 50 2>/dev/null & AG=$!

@@ -5,7 +5,7 @@ R=$(cd "$(dirname "$0")/.." && pwd); C=$R/build/colony
 mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); PIDS=""
 trap 'for p in $PIDS; do kill $p 2>/dev/null; done; sleep 0.3; pkill -f "whoami.py.*colony-stest-$$"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
-SP=$(( 21000 + $$ % 9000 ))
+SP=$("$(dirname "$0")/freeport")
 cp $R/examples/whoami.py $T/
 spec() { printf '{"name":"who","cmd":["python3","/app/whoami.py","colony-stest-%s"],"binds":["%s:/app"],"replicas":%s,"net":"host","expose":%s,"probe":["sh","-c","exit 0"]}' $$ $T $1 $SP > $T/who.json; }
 seen() { i=0; while [ $i -lt 12 ]; do curl -s --max-time 1 http://$1:$SP/; i=$((i+1)); done | sort -u | tr '\n' ' '; }

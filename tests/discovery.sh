@@ -6,7 +6,7 @@ mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX)
 export COLONY_HOME=$T COLONY_PORT_BASE=$(( 33000 + $$ % 2000 * 4 )); unset COLONY_SERVER
 trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "colony-dtest-$$"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
-SP=$(( 40000 + $$ % 5000 ))
+SP=$("$(dirname "$0")/freeport")
 printf '{"name":"my-api","cmd":["sh","-c","exec sleep 300 # colony-dtest-%s"],"net":"host","expose":%s}' $$ $SP > $T/a.json
 $C apply -f $T/a.json >/dev/null
 $C agent --interval 100 2>/dev/null & AG=$!

@@ -7,7 +7,7 @@ trap 'for p in $PIDS; do kill $p 2>/dev/null; done; sleep 0.3; pkill -f "colony-
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { i=0; while [ $i -lt 50 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj /CN=127.0.0.1 -addext "subjectAltName=IP:127.0.0.1" -keyout $T/k.pem -out $T/c.pem 2>/dev/null
-PORT=$(( 30000 + $$ % 8000 )); ADMIN=adm-$$; S=https://127.0.0.1:$PORT
+PORT=$("$(dirname "$0")/freeport"); ADMIN=adm-$$; S=https://127.0.0.1:$PORT
 export SSL_CERT_FILE=$T/c.pem
 COLONY_HOME=$T/s COLONY_TOKEN=$ADMIN $C serve --port $PORT --tls-cert $T/c.pem --tls-key $T/k.pem >/dev/null 2>&1 & PIDS="$PIDS $!"; sleep 0.4
 A() { COLONY_TOKEN=$ADMIN COLONY_SERVER=$S $C "$@"; }
