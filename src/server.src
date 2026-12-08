@@ -983,14 +983,69 @@ func run_server(host, port, cert, key) {
 	if ha_follow() != "" {
 		go follow_loop(ha_follow(), read_int(sdir()+"/promote_after"))
 	}
-	for {
-		conn := accept(srv)
-		if ctx != 0 {
-			go machweb_accept_tls(ctx, conn, handle)
-		} else {
-			go machweb_handle(conn, handle)
+	if ctx != 0 {
+		// TLS is terminated here and the bytes piped to a plain listener on
+		// loopback: machweb cannot stream or upgrade over TLS, and kubectl
+		// needs both (logs -f, watch, exec). Tokens are still checked.
+		inner := -1
+		ip := 0
+		k := 0
+		for inner < 0 && k < 64 {
+			rb := rand_bytes(2)
+			ip = 20000 + (byte_at(rb, 0)*256+byte_at(rb, 1))%40000
+			inner = listen_on("127.0.0.1", ip)
+			k = k + 1
+		}
+		if inner < 0 {
+			die(100, "bind_failed", "no free loopback port for the TLS front", "")
+		}
+		go serve_inner(inner)
+		for {
+			conn := accept(srv)
+			if conn >= 0 {
+				go tls_front(ctx, conn, ip)
+			}
 		}
 	}
+	for {
+		conn := accept(srv)
+		go machweb_handle(conn, handle)
+	}
+}
+
+func serve_inner(inner) {
+	for {
+		c := accept(inner)
+		if c >= 0 {
+			go machweb_handle(c, handle)
+		}
+	}
+}
+
+func tls_front(ctx, c, ip) {
+	t := tls_accept(ctx, c)
+	if t == 0 {
+		close(c)
+		return
+	}
+	b := dial("127.0.0.1", ip)
+	if b < 0 {
+		tls_close(t)
+		return
+	}
+	fin := make(chan int)
+	go tls_down(b, t, c, fin)
+	for {
+		d := tls_read_bytes(t)
+		if len(d) == 0 || write_bytes(b, d) < 0 {
+			break
+		}
+	}
+	sock_shutdown(b, "write")
+	got := <-fin
+	close(b)
+	tls_close(t)
+	got = got
 }
 
 // the node agent's own small API: logs only, token-guarded

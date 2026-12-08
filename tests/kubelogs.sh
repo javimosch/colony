@@ -41,5 +41,16 @@ grep -q '"type":"ADDED","object":{"kind":"Pod".*"name":"other-0"' $T/w.out && ok
 grep -q '"type":"ADDED".*"name":"late-0"' $T/w.out && grep -q '"type":"MODIFIED".*"name":"late-0".*"phase":"Running"' $T/w.out && grep -q '"type":"DELETED".*"name":"late-0"' $T/w.out && ok "watch: a new pod is ADDED, MODIFIED to Running, then DELETED" || ko "watch: $(cut -c1-120 $T/w.out)"
 python3 -c 'import json,sys; [json.loads(l) for l in open(sys.argv[1]) if l.strip()]' $T/w.out && ok "every watch line is one JSON event" || ko "json lines"
 ! grep -q '"name":"other-0"' $T/wt.out && grep -q '"type":"ADDED","object":{"kind":"Table".*"late-0"' $T/wt.out && ok "watch as Table, after a resourceVersion: no replay, late-0 as a Table row" || ko "table watch: $(cut -c1-160 $T/wt.out)"
+# the same streams over https (what kubectl uses): a TLS server on the same state
+TP=$((PORT+5))
+openssl req -x509 -newkey rsa:2048 -nodes -keyout $T/k.pem -out $T/c.pem -days 1 -subj /CN=localhost -addext "subjectAltName=IP:127.0.0.1" >/dev/null 2>&1
+COLONY_HOME=$T/s $C serve --port $TP --tls-cert $T/c.pem --tls-key $T/k.pem 2>/dev/null & PIDS="$PIDS $!"
+waitfor "curl -s -m 1 --cacert $T/c.pem https://127.0.0.1:$TP/_health >/dev/null"
+$C apply -f $T/t.json >/dev/null; waitfor '$C get | grep -q "\"name\":\"tick-0\"[^}]*Running"' && sleep 1
+curl -s -N -m 2 --cacert $T/c.pem -H "$H" "https://127.0.0.1:$TP/api/v1/namespaces/default/pods/tick-0/log?follow=true&tailLines=1" > $T/fs.out
+[ "$(wc -l < $T/fs.out)" -ge 4 ] && ok "logs -f over https" || ko "https follow: $(cat $T/fs.out)"
+curl -s -N -m 2 --cacert $T/c.pem -H "$H" "https://127.0.0.1:$TP/api/v1/pods?watch=true" > $T/ws.out
+grep -q '"type":"ADDED".*"tick-0"' $T/ws.out && ok "watch over https" || ko "https watch: $(head -c 200 $T/ws.out)"
+$C delete tick >/dev/null
 $C delete other >/dev/null
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

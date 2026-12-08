@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `serve --tls-cert` now terminates TLS itself and pipes to the API on a
+  loopback port, so streams work over https: `logs -f` and watches
+  returned an error there before.
 - `kubectl logs` (`-f`, `--tail`, `deploy/NAME` via `labelSelector`) and
   `kubectl get -w` (watch: ADDED, MODIFIED and DELETED events, also as
   tables).
