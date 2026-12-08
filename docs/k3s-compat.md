@@ -1,7 +1,7 @@
 # colony and k3s: how compatible is it?
 
 An estimate, not a measurement. It was written for v1.3.0 (2026-12-08) and
-updated for v1.4.0 the same day, after the four gaps below were closed. The percentages are a judgement of how much of each
+updated for v1.4.0 and v1.5.0 the same day, as the gaps below were closed. The percentages are a judgement of how much of each
 Kubernetes feature small and medium setups use that colony covers.
 
 ## Direct compatibility
@@ -16,9 +16,9 @@ still no Kubernetes API. Converted pods usually need small changes:
 - **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
 - **Sidecars:** each sidecar becomes its own pod.
 
-## Feature coverage: about 35% at v1.3.0, about 50% at v1.4.0, about 55% now
+## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0
 
-| Kubernetes feature | colony now (v1.3.0 value in brackets where it changed) | Coverage |
+| Kubernetes feature | colony at v1.5.0 (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
 | Deployment (replicas, rolling update) | replicas, one-at-a-time rolling updates, rollout status; no surge/unavailable settings | ~70% |
 | Job | `kind: job`, `backoff_limit` | ~70% |
@@ -36,9 +36,9 @@ still no Kubernetes API. Converted pods usually need small changes:
 | DaemonSet | approximated with replicas + `max_per_node` | ~10% |
 
 The estimate before the work was 55–60%. v1.4.0 came out at about 50%,
-because an `oci` pod could not have volumes, secrets or files. After v1.4.0
+because an `oci` pod could not have volumes, secrets or files. In v1.5.0
 they can: one volume (an ext4 disk), secrets and files. A real
-`redis:7-alpine` kept its data across a restart. That puts the estimate at
+`redis:7-alpine` kept its data across a restart. That puts v1.5.0 at
 about 55%.
 
 ## What the examples show
@@ -70,10 +70,16 @@ a goal: colony is not Kubernetes.
 | 2. `colony convert` | done: workloads, Services, ConfigMaps, Secrets, with notes; YAML subset reader in MFL |
 | 1. OCI images | done: `oci` on spore pods (pull with token auth, digest checks, layer flattening in a jail, cache), `colony pull`, `convert --kernel` |
 
-## Next gaps
+## Remaining gaps at v1.5.0
 
-- **Storage for `oci` pods:** done after v1.4.0. One ext4 disk volume,
-  secrets and files, and a clean stop. Still open: more than one volume (spore
-  has one disk slot) and sharing a volume with cell pods.
-- **Private registries:** credentials for the token step.
-- **CPU limits** and a startup probe.
+Roughly by impact:
+- **Networking:** no cluster IPs, pod network, network policies or Ingress.
+- **Image pods:** no private registries; one volume per image pod (spore has
+  one disk slot); one process per pod (no sidecars).
+- **Kubernetes API:** none, so no kubectl, CRDs or operators. This is a
+  deliberate non-goal.
+- **High availability:** one control-plane server; no namespaces and no RBAC.
+- **Workload details:** StatefulSet identity and per-replica storage, true
+  DaemonSets, CPU limits, a startup probe.
+
+Next in progress: private registries and several volumes per image pod.
