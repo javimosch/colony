@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.5.0 (2026-12-08) — storage for OCI pods: disk volume, secrets, files, clean stop
 
 - Storage for `oci` pods: one volume as an ext4 disk (`volume_mib`), secrets
   as env and `files`, delivered in an appended initrd archive (never on the
