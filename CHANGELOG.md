@@ -1,13 +1,16 @@
 # Changelog
 
-## Unreleased
+## v1.10.0 (2026-12-08) — kubectl works against colony
+
+Nodes need [cell v1.1.0](https://github.com/javimosch/cell/releases/tag/v1.1.0)
+or later (`cell exec`, private devpts).
 
 - `kubectl exec -it`: a pty in the pod, with resize; `kubectl cp`. Needs
   cell with a private devpts in the jail.
 - `kubectl port-forward` (SPDY/3.1 tunneled in a WebSocket), to any pod
   port in any net mode, through a relay run by `cell exec`.
-- `kubectl exec` (WebSocket, no TTY), through `cell exec` on the node. Needs
-  cell with `cell exec`.
+- `kubectl exec` (WebSocket: stdin, stdout, stderr, exit code), through
+  `cell exec` on the node; a dropped session kills the command in the pod.
 - `kubectl rollout history` and `rollout undo`: Deployment revisions as
   ReplicaSets.
 - Fix: `cordon` moved a node's running instances away, like a drain. A
