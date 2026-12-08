@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Example: bkn as a colony service (`examples/bkn.json`, `tests/ex-bkn.sh`):
+  three secrets, a volume, an encrypted KV value, and admin-token rotation
+  through `colony secret set`.
+
 ## v1.2.0 (2026-12-08)
 
 - Volumes: `volumes: ["NAME:/dir[:ro]"]` mounts `$COLONY_HOME/volumes/NAME`.

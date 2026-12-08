@@ -108,6 +108,26 @@ The objects live in the volume `s3data` (below), so the store stays on one node
 and survives restarts. Create the bucket in the volume directory on that node
 (`$COLONY_HOME/volumes/s3data`).
 
+## Example: bkn (backend core over SQLite)
+
+[bkn](https://github.com/javimosch/bkn) as a colony service
+([examples/bkn.json](examples/bkn.json)). Its admin token, auth secret and
+encryption key are colony secrets, and the database is in the volume `bkndata`.
+
+```sh
+openssl rand -hex 32 | tr -d '\n' | colony secret set bkn-admin   # same for bkn-auth, bkn-enc
+colony apply -f examples/bkn.json
+curl -H "Authorization: Bearer $ADMIN" -d '{"title":"hi"}' http://NODE:7799/v1/store/app/notes
+```
+
+`tests/ex-bkn.sh` checks the following through the service port:
+- a store write and read
+- an encrypted KV value, which is not stored in plain text on disk
+- a refusal without the token
+- that no token appears in any process argv
+- token rotation: `colony secret set bkn-admin` rolls the pod, the new token
+  works, the old one is refused, and the data is still there
+
 ## Feedback, update, install (M18)
 
 ```sh
