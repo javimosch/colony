@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.2.0 (2026-12-08)
 
 - Volumes: `volumes: ["NAME:/dir[:ro]"]` mounts `$COLONY_HOME/volumes/NAME`.
   In a cluster a volume binds to its first node; the pod is pinned there and
