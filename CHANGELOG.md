@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `kubectl exec -it`: a pty in the pod, with resize; `kubectl cp`. Needs
+  cell with a private devpts in the jail.
 - `kubectl port-forward` (SPDY/3.1 tunneled in a WebSocket), to any pod
   port in any net mode, through a relay run by `cell exec`.
 - `kubectl exec` (WebSocket, no TTY), through `cell exec` on the node. Needs

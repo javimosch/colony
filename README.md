@@ -197,9 +197,12 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   or later): stdin, stdout, stderr and the exit code. The command runs
   inside the pod's jail through `cell exec`, so it has the pod's
   namespaces, cgroup and environment, plus `no_new_privs` and the seccomp
-  filter. There is no TTY: `-t` is accepted, but full-screen programs will
-  not work. Scoped tokens need the `edit` role. Pods with `runtime: spore`
-  are not supported.
+  filter. `-it` gives a real pty (from `script` in the jail, which needs
+  cell with a private devpts), sized and resized from kubectl's terminal.
+  Scoped tokens need the `edit` role. Pods with `runtime: spore` are not
+  supported.
+- `kubectl cp` works both ways (tar over exec; the pod needs `tar`, which
+  the host's `/usr` provides to cell pods).
 - `kubectl port-forward` works (kubectl 1.31 or later, which tunnels
   SPDY/3.1 in a WebSocket). Any port of the pod works, whatever its `net`
   mode: on the node, a small bash relay runs inside the pod's jail through
@@ -211,7 +214,7 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   kubectl is missing): `apply -f`, re-`apply`, `apply --server-side`, `get`,
   `label`, `scale`, `edit`, `patch --type=json`, `get -o yaml | replace`,
   `logs` (`-f`, `deploy/NAME`), `get -w`, `get events`, `describe pod`,
-  `rollout status`, `rollout history`, `rollout undo`, `exec` (and `-i`),
+  `rollout status`, `rollout history`, `rollout undo`, `exec` (`-i`, `-it`), `cp`,
   `port-forward` and `delete -f`.
 - colony serves a minimal OpenAPI v3. It declares server-side field
   validation, so kubectl validates nothing client-side; colony's own

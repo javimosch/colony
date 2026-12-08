@@ -82,12 +82,15 @@ func kx_out(src, conn, ch, fin) {
 // frames from the server: stdin until channel 255. The connection ending
 // before the command did (done[0] still 0: kubectl went away) kills the
 // command's process group.
-func kx_in(conn, dst, stdin, pg, done, fin) {
+func kx_in(conn, dst, stdin, pg, done, fin, pid, ttyk) {
 	closed := false
 	for {
 		ch, d, ok := kx_read(conn)
 		if !ok {
 			break
+		}
+		if ch == 4 && ttyk != "" {
+			kx_resize(pid, ttyk, bytes_str(d))
 		}
 		if ch == 255 && !closed {
 			sock_shutdown(dst, "write")
@@ -105,7 +108,20 @@ func kx_in(conn, dst, stdin, pg, done, fin) {
 	fin <- 1
 }
 
-func node_exec(conn, pid, argv, stdin) {
+// a resize ({"Width":W,"Height":H}): stty on the command's pty, then SIGWINCH.
+// The command may not have written its pid yet (the first resize comes at
+// once): wait for it, up to 3 s.
+func kx_resize(pid, ttyk, js) {
+	w := parse_int(json_field(js, ".Width"))
+	h := parse_int(json_field(js, ".Height"))
+	if w <= 0 || h <= 0 || w > 10000 || h > 10000 {
+		return
+	}
+	sh := "f=/tmp/.colony-tty-" + ttyk + "; i=0; while [ ! -s $f ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i+1)); done; p=$(cat $f) && stty -F /proc/$p/fd/0 rows " + str(h) + " cols " + str(w) + " && kill -WINCH $p"
+	system("cell exec " + str(pid) + " -- sh -c " + shq(sh) + " </dev/null >/dev/null 2>&1 &")
+}
+
+func node_exec(conn, pid, argv, stdin, ttyk) {
 	write(conn, kx_greet)
 	ls, port := kx_listen()
 	if ls < 0 {
@@ -161,7 +177,7 @@ func node_exec(conn, pid, argv, stdin) {
 	}
 	done := []int{0}
 	inf := make(chan int)
-	go kx_in(conn, fds[0], stdin, pg, done, inf)
+	go kx_in(conn, fds[0], stdin, pg, done, inf, pid, ttyk)
 	fin := make(chan int)
 	go kx_out(fds[0], conn, 1, fin)
 	go kx_out(fds[1], conn, 2, fin)
@@ -207,8 +223,20 @@ func node_exec_route(req) (r) {
 		return jerr("400 Bad Request", "cmd is a JSON array of strings")
 	}
 	stdin := query(req, "stdin") == "1"
+	ttyk := ""
+	if query(req, "tty") == "1" {
+		// a pty from script(1) in the jail; the command records its pid so a
+		// resize can find the pty (/proc/PID/fd/0)
+		ttyk = to_hex(rand_bytes(8))
+		words := []string{}
+		for _, a := range argv {
+			words = append(words, shq(a))
+		}
+		inner := "echo $$ > /tmp/.colony-tty-" + ttyk + "; exec \"$@\""
+		argv = []string{"env", "TERM=xterm", "script", "-qfec", "sh -c " + shq(inner) + " sh " + join(words, " "), "/dev/null"}
+	}
 	return hijack(func(conn) {
-		node_exec(conn, pid, argv, stdin)
+		node_exec(conn, pid, argv, stdin, ttyk)
 	})
 }
 
@@ -271,12 +299,16 @@ func kube_exec(req, ns, name) (r) {
 	if query(req, "stdin") == "true" || query(req, "stdin") == "1" {
 		stdin = "1"
 	}
+	tty := "0"
+	if query(req, "tty") == "true" || query(req, "tty") == "1" {
+		tty = "1"
+	}
 	key := header(req, "sec-websocket-key")
 	return hijack(func(conn) {
 		nd := dial(n.addr, n.api_port)
 		ok := nd >= 0
 		if ok {
-			write(nd, "GET /v1/exec/"+name+"?stdin="+stdin+"&cmd="+url_encode(json(cmd))+" HTTP/1.1\r\nHost: node\r\nAuthorization: Bearer "+node_token_for(nm)+"\r\nConnection: close\r\n\r\n")
+			write(nd, "GET /v1/exec/"+name+"?stdin="+stdin+"&tty="+tty+"&cmd="+url_encode(json(cmd))+" HTTP/1.1\r\nHost: node\r\nAuthorization: Bearer "+node_token_for(nm)+"\r\nConnection: close\r\n\r\n")
 			ok = bytes_str(read_bytes_exact(nd, len(kx_greet))) == kx_greet
 		}
 		write(conn, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "+ws_accept(key)+"\r\nSec-WebSocket-Protocol: "+proto+"\r\n\r\n")
@@ -338,6 +370,9 @@ func kx_from_kubectl(c, nd, sdone, rf) {
 			if write_bytes(nd, kx_frame(0, bytes_sub(d, 1, len(d)))) < 0 {
 				break
 			}
+		}
+		if ch == 4 && len(d) > 1 {
+			write_bytes(nd, kx_frame(4, bytes_sub(d, 1, len(d))))
 		}
 		if ch == 255 && len(d) > 1 && byte_at(d, 1) == 0 {
 			write_bytes(nd, kx_frame(255, bytes("")))

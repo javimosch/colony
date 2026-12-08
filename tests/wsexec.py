@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Minimal kubectl-exec WebSocket client (v5.channel.k8s.io) for the tests.
+"""Minimal kubectl-exec (TTY=WxH env: a TTY of that size) WebSocket client (v5.channel.k8s.io) for the tests.
 
 usage: wsexec.py URL TOKEN STDIN_TEXT|- CMD...
 Prints a JSON object: {"out": ..., "err": ..., "status": ..., "proto": ...}.
@@ -13,6 +13,9 @@ u = urllib.parse.urlparse(url)
 q = [("command", c) for c in cmd] + [("stdout", "true"), ("stderr", "true")]
 if stdin != "-":
     q.append(("stdin", "true"))
+tty = os.environ.get("TTY", "")  # WxH: ask for a TTY and send this size
+if tty:
+    q.append(("tty", "true"))
 path = u.path + "?" + urllib.parse.urlencode(q)
 s = socket.create_connection((u.hostname, u.port), timeout=10)
 if u.scheme == "https":
@@ -40,8 +43,11 @@ def send(payload):
     h = bytes([0x82]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack(">H", n))
     s.sendall(h + m + bytes(b ^ m[i % 4] for i, b in enumerate(payload)))
 
+if tty:
+    w, h = tty.split("x")
+    send(b"\x04" + json.dumps({"Width": int(w), "Height": int(h)}).encode())
 if stdin != "-":
-    send(b"\x00" + stdin.encode())
+    send(b"\x00" + stdin.encode().decode("unicode_escape").encode("latin-1"))  # \n escapes allowed
     send(b"\xff\x00")
 
 def need(n):
