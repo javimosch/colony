@@ -481,8 +481,42 @@ func handle(req) (r) {
 			return ok_json("{\"ok\":true,\"released\":" + json_quote(vn) + "}")
 		}
 	}
-	if req.method == "GET" && req.path == "/v1/pods" {
-		return ok_json(json(cluster_view()))
+	if req.method == "GET" && path_of(req.path) == "/v1/pods" {
+		return ok_json(json(ns_filter(cluster_view(), load_pods_in(sdir()+"/pods"), query(req, "ns"))))
+	}
+	if req.method == "GET" && req.path == "/v1/namespaces" {
+		return ok_json(ns_list(sdir()))
+	}
+	if req.method == "DELETE" && index(req.path, "/v1/namespaces/") == 0 {
+		ns := param(req.path, "/v1/namespaces/")
+		if !valid_name(ns) {
+			return jerr("400 Bad Request", "bad namespace")
+		}
+		gone := ns_delete(sdir(), ns)
+		for _, g := range gone {
+			emit_event(sdir(), "Normal", "Deleted", g, "namespace "+ns+" deleted")
+		}
+		return ok_json("{\"ok\":true,\"namespace\":" + json_quote(ns) + ",\"deleted\":" + json(gone) + "}")
+	}
+	if index(req.path, "/v1/quotas/") == 0 {
+		ns := param(req.path, "/v1/quotas/")
+		if !valid_name(ns) {
+			return jerr("400 Bad Request", "bad namespace")
+		}
+		if req.method == "PUT" {
+			q := parse(req.body, Quota{})
+			q.namespace = ns
+			if quota_valid(q) != "" {
+				return jerr("400 Bad Request", quota_valid(q))
+			}
+			mkdir(sdir() + "/quotas")
+			durable_write(sdir()+"/quotas/"+ns+".json", json(q))
+			return ok_json("{\"ok\":true,\"quota\":" + json(q) + "}")
+		}
+		if req.method == "DELETE" {
+			remove(sdir() + "/quotas/" + ns + ".json")
+			return ok_json("{\"ok\":true,\"namespace\":" + json_quote(ns) + "}")
+		}
 	}
 	if req.method == "PUT" && req.path == "/v1/pods" {
 		why := check_pod(req.body)
@@ -490,6 +524,10 @@ func handle(req) (r) {
 			return jerr("400 Bad Request", why)
 		}
 		p := parse(req.body, Pod{})
+		qw := quota_check(sdir(), p)
+		if qw != "" {
+			return jerr("403 Forbidden", qw)
+		}
 		durable_write(sdir()+"/pods/"+p.name+".json", req.body)
 		emit_event(sdir(), "Normal", "Applied", p.name, "generation "+gen_of(norm_pod(p)))
 		return ok_json("{\"ok\":true,\"applied\":" + json_quote(p.name) + "}")
@@ -947,10 +985,16 @@ type Export struct {
 	cordoned []string
 	secrets []Secret
 	tokens []Secret
+	quotas []Quota
 }
 
 func export_json(withsec) (r) {
-	e := Export{version: colony_version(), pods: []string{}, cordoned: list_dir(sdir() + "/cordon"), secrets: []Secret{}, tokens: []Secret{}}
+	e := Export{version: colony_version(), pods: []string{}, cordoned: list_dir(sdir() + "/cordon"), secrets: []Secret{}, tokens: []Secret{}, quotas: []Quota{}}
+	for _, f := range sort(list_dir(sdir() + "/quotas")) {
+		if has_suffix(f, ".json") {
+			e.quotas = append(e.quotas, parse(read_file(sdir()+"/quotas/"+f), Quota{}))
+		}
+	}
 	for _, f := range list_dir(sdir() + "/pods") {
 		if has_suffix(f, ".json") {
 			e.pods = append(e.pods, read_file(sdir()+"/pods/"+f))
@@ -979,6 +1023,11 @@ func import_json(body) (r) {
 			return "pod rejected: " + why
 		}
 	}
+	for _, q := range e.quotas {
+		if !valid_name(q.namespace) || quota_valid(q) != "" {
+			return "quota rejected: " + q.namespace
+		}
+	}
 	for _, x := range e.secrets {
 		if !valid_name(x.name) {
 			return "bad secret name"
@@ -993,6 +1042,10 @@ func import_json(body) (r) {
 		if !valid_name(c) {
 			return "bad node name"
 		}
+	}
+	mkdir(sdir() + "/quotas")
+	for _, q := range e.quotas {
+		durable_write(sdir()+"/quotas/"+q.namespace+".json", json(q))
 	}
 	for _, p := range e.pods {
 		durable_write(sdir()+"/pods/"+parse(p, Pod{}).name+".json", p)

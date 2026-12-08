@@ -132,4 +132,26 @@ spec:
 YEOF
 o=$($C convert -f $T/ed.yaml)
 echo "$o" | grep -q '"volumes":\["data/conf/app:/d"\],"scratch":\["/cache"\]' && echo "$o" | grep -q "dropped: subPath ../up" && ok "emptyDir -> scratch, subPath -> NAME/sub, a bad subPath drops the mount" || ko "emptydir/subpath: $o"
+cat > $T/ns.yaml <<'YEOF'
+apiVersion: v1
+kind: Namespace
+metadata: {name: shop}
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata: {name: q, namespace: shop}
+spec:
+  hard: {pods: "10", requests.memory: 4Gi, requests.cpu: "2"}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: cart, namespace: shop}
+spec:
+  template:
+    spec:
+      containers:
+      - {name: c, image: x, command: ["run"]}
+YEOF
+o=$($C convert -f $T/ns.yaml)
+echo "$o" | grep -q '"name":"cart","namespace":"shop"' && echo "$o" | grep -q "run: colony quota set shop --pods 10 --mem 4G --cpu 2" && ok "namespace kept; ResourceQuota becomes a quota command" || ko "ns convert: $o"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

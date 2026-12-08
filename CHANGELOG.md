@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Namespaces: pod `namespace`, `colony get -n`, `colony namespaces`,
+  `colony namespace delete`, services named `NAME.NS` and
+  `NAME.NS.svc.cluster.local`; quotas (`colony quota set NS --pods --mem
+  --cpu`) checked at apply and kept in export. convert keeps
+  `metadata.namespace` and maps ResourceQuota to a quota command.
 - Volumes: `colony volume move NAME --to NODE` (streamed over the node API,
   sha256-checked, pods stop and follow, the old copy is removed),
   `colony volume delete NAME` (refused while in use), sizes and users in

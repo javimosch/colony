@@ -47,6 +47,7 @@ type Pod struct {
 	prefer []string
 	priority int
 	scratch []string
+	namespace string
 }
 
 type Inst struct {
@@ -267,6 +268,9 @@ func check_pod(raw) (r) {
 			return "two mounts use " + dst
 		}
 		vseen[dst] = 1
+	}
+	if p.namespace != "" && !valid_name(p.namespace) {
+		return "namespace is [a-z0-9-]{1,48}"
 	}
 	for _, t := range p.scratch {
 		if len(t) < 2 || index(t, "/") != 0 || index(substr(t, 1, len(t)), "/") >= 0 || t == "/usr" || t == "/tmp" || t == "/colony" {
@@ -1039,7 +1043,7 @@ func services_of(pods, insts, dir) (r) {
 					b = append(b, i.addr+":"+str(i.port))
 				}
 			}
-			out = append(out, Svc{name: p.name, port: p.expose, backends: b, mode: p.expose_mode, cluster_ip: alloc_ip(dir, "127.77", p.name), cport: svc_cport(p), alias: "", ingress: p.ingress})
+			out = append(out, Svc{name: p.name, port: p.expose, backends: b, mode: p.expose_mode, cluster_ip: alloc_ip(dir, "127.77", p.name), cport: svc_cport(p), alias: p.name + "." + ns_of(p), ingress: p.ingress})
 			// each instance's own address: a pod IP (port 0: no node port)
 			for _, i := range insts {
 				if i.pod == p.name && i.state == "Running" && i.port > 0 && i.addr != "" {
@@ -2213,4 +2217,152 @@ func vol_pull(vp) {
 	write_file(home()+"/run/moved/"+vp.name, str(now_ms()))
 	remove(home() + "/run/pulling-" + vp.name)
 	eprintln("{\"volume_pull\":" + json_quote(vp.name) + ",\"done\":true}")
+}
+
+// ---- namespaces and quotas ----
+
+func ns_of(p) (r) {
+	if p.namespace == "" {
+		return "default"
+	}
+	return p.namespace
+}
+
+// a quota: at most pods instances, mem bytes and cpu millicores, summed over a namespace
+type Quota struct {
+	namespace string
+	pods int
+	mem string
+	cpu string
+}
+
+func quota_of(dir, ns) (r) {
+	raw := read_file(dir + "/quotas/" + ns + ".json")
+	if raw == "" {
+		return Quota{namespace: ns, pods: 0, mem: "", cpu: ""}
+	}
+	return parse(raw, Quota{})
+}
+
+func pod_count(p) (r) {
+	if p.kind == "daemon" {
+		return 1
+	}
+	if p.replicas <= 0 {
+		return 1
+	}
+	return p.replicas
+}
+
+// "" when pod p fits its namespace's quota (dir holds pods/ and quotas/)
+func quota_check(dir, p) (r) {
+	ns := ns_of(p)
+	q := quota_of(dir, ns)
+	if q.pods <= 0 && q.mem == "" && q.cpu == "" {
+		return ""
+	}
+	n := pod_count(p)
+	m := n * mem_bytes(p.mem)
+	c := n * cpu_milli(p.cpu)
+	if q.mem != "" && p.mem == "" {
+		return "namespace " + ns + " has a memory quota: set mem on the pod"
+	}
+	if q.cpu != "" && p.cpu == "" {
+		return "namespace " + ns + " has a cpu quota: set cpu on the pod"
+	}
+	for _, o := range load_pods_in(dir + "/pods") {
+		if o.name != p.name && ns_of(o) == ns {
+			n = n + pod_count(o)
+			m = m + pod_count(o)*mem_bytes(o.mem)
+			c = c + pod_count(o)*cpu_milli(o.cpu)
+		}
+	}
+	if q.pods > 0 && n > q.pods {
+		return "namespace " + ns + " quota: " + str(n) + " instances > " + str(q.pods)
+	}
+	if q.mem != "" && m > mem_bytes(q.mem) {
+		return "namespace " + ns + " quota: memory " + str(m/1048576) + "M > " + q.mem
+	}
+	if q.cpu != "" && c > cpu_milli(q.cpu) {
+		return "namespace " + ns + " quota: cpu " + str(c) + "m > " + q.cpu
+	}
+	return ""
+}
+
+// namespaces in use or with a quota: [{"name","pods","instances","quota"}]
+func ns_list(dir) (r) {
+	names := make(map[string]int)
+	pods := load_pods_in(dir + "/pods")
+	for _, p := range pods {
+		names[ns_of(p)] = 1
+	}
+	for _, f := range list_dir(dir + "/quotas") {
+		if has_suffix_s(f, ".json") {
+			names[substr(f, 0, len(f)-5)] = 1
+		}
+	}
+	out := "["
+	for i, ns := range sort(keys(names)) {
+		np := 0
+		ni := 0
+		for _, p := range pods {
+			if ns_of(p) == ns {
+				np = np + 1
+				ni = ni + pod_count(p)
+			}
+		}
+		if i > 0 {
+			out = out + ","
+		}
+		out = out + "{\"name\":" + json_quote(ns) + ",\"pods\":" + str(np) + ",\"instances\":" + str(ni) + ",\"quota\":" + json(quota_of(dir, ns)) + "}"
+	}
+	return out + "]"
+}
+
+// remove every pod of a namespace and its quota; the names removed
+func ns_delete(dir, ns) (r) {
+	r = []string{}
+	for _, p := range load_pods_in(dir + "/pods") {
+		if ns_of(p) == ns {
+			remove(dir + "/pods/" + p.name + ".json")
+			r = append(r, p.name)
+		}
+	}
+	remove(dir + "/quotas/" + ns + ".json")
+}
+
+// keep only instances whose pod is in namespace ns ("" keeps all)
+func ns_filter(insts, pods, ns) (r) {
+	if ns == "" {
+		return insts
+	}
+	in := make(map[string]int)
+	for _, p := range pods {
+		if ns_of(p) == ns {
+			in[p.name] = 1
+		}
+	}
+	r = []Inst{}
+	for _, i := range insts {
+		if has(in, i.pod) {
+			r = append(r, i)
+		}
+	}
+}
+
+func quota_from_args(a, ns) (r) {
+	return Quota{namespace: ns, pods: parse_int(flag(a, "--pods", "0")), mem: flag(a, "--mem", ""), cpu: flag(a, "--cpu", "")}
+}
+
+func quota_valid(q) (r) {
+	if q.mem != "" && mem_bytes(q.mem) <= 0 {
+		return "bad --mem (e.g. 2G, 512M)"
+	}
+	if q.cpu != "" && cpu_milli(q.cpu) <= 0 {
+		return "bad --cpu (e.g. 2, 500m)"
+	}
+	if q.pods <= 0 && q.mem == "" && q.cpu == "" {
+		return "set at least one of --pods, --mem, --cpu"
+	}
+	return ""
 }

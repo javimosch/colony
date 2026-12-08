@@ -163,6 +163,10 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	}
 	c0 := ps + ".containers.0"
 	f := "\"name\":" + json_quote(name)
+	kns := k_name(yv(m, base, "metadata.namespace"))
+	if kns != "" && kns != "default" {
+		f = f + ",\"namespace\":" + json_quote(kns)
+	}
 	for ci, cn := range cts {
 		if ci > 0 {
 			cv_note(acc, what, "container "+yv(m, base, ps+".containers."+cn+".name")+" dropped: colony runs one process per pod, make it its own pod")
@@ -702,6 +706,21 @@ func convert_yaml(text, with_secrets, kernel) (r) {
 		on := yv(m, b, "metadata.name")
 		if kind == "Deployment" || kind == "StatefulSet" || kind == "DaemonSet" || kind == "ReplicaSet" || kind == "Pod" || kind == "Job" || kind == "CronJob" {
 			cv_workload(m, d, kind, acc, look, svcs)
+		} else if kind == "Namespace" {
+			cv_note(acc, kind+"/"+on, "nothing to create: a namespace exists while a pod uses it")
+		} else if kind == "ResourceQuota" {
+			qn := k_name(yv(m, b, "metadata.namespace"))
+			if qn == "" {
+				qn = "default"
+			}
+			qc := "colony quota set " + qn
+			for _, kv := range [][]string{[]string{"pods", "--pods"}, []string{"requests.memory", "--mem"}, []string{"limits.memory", "--mem"}, []string{"requests.cpu", "--cpu"}, []string{"limits.cpu", "--cpu"}} {
+				hv := yvk(m, b, "spec.hard", kv[0])
+				if hv != "" && !contains(qc, kv[1]+" ") {
+					qc = qc + " " + kv[1] + " " + replace(replace(hv, "Gi", "G"), "Mi", "M")
+				}
+			}
+			cv_note(acc, kind+"/"+on, "run: "+qc)
 		} else if kind == "PersistentVolumeClaim" {
 			cv_note(acc, kind+"/"+on, "nothing to create: colony makes a volume on first use (size and storage class dropped)")
 		} else if kind != "ConfigMap" && kind != "Secret" && kind != "Service" && kind != "Ingress" && kind != "PriorityClass" {

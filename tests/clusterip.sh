@@ -26,7 +26,7 @@ IA=$(sed -n 's/^ALPHA_SERVICE_HOST=//p' $T/l/view/services.env); IB=$(sed -n 's/
 [ -n "$IA" ] && [ "$IA" != "$IB" ] && grep -q "^ALPHA_SERVICE_PORT=$SP$" $T/l/view/services.env && ok "each service has its own cluster IP ($IA, $IB) and *_SERVICE_HOST/PORT" || ko "env: $(cat $T/l/view/services.env)"
 waitfor '[ "$(curl -s -m 1 http://$IA:$SP/id)" = ALPHA ] && [ "$(curl -s -m 1 http://$IB:$SP/id)" = BETA ]' && ok "both answer on the same service port $SP, each on its IP" || ko "cluster IP: $(curl -s -m 1 http://$IA:$SP/id) / $(curl -s -m 1 http://$IB:$SP/id)"
 [ "$(curl -s -m 1 http://$IA:$B/id)" = ALPHA ] && ok "the cluster IP also answers on the node port" || ko "node port on cluster IP"
-grep -q "^$IA alpha alpha.colony$" $T/l/view/hosts && ok "hosts: alpha -> its cluster IP" || ko "hosts: $(cat $T/l/view/hosts)"
+grep -q "^$IA alpha alpha.colony alpha.default alpha.default.svc.cluster.local$" $T/l/view/hosts && ok "hosts: alpha -> its cluster IP" || ko "hosts: $(cat $T/l/view/hosts)"
 PA=$(awk '/ alpha-0 /{print $1}' $T/l/view/hosts)
 case "$PA" in 127.78.*) [ "$(curl -s -m 1 http://$PA:$SP/id)" = ALPHA ] && grep -q "alpha-0.alpha" $T/l/view/hosts && ok "pod IP: alpha-0 ($PA, alpha-0.alpha) answers on $SP" || ko "pod IP curl";; *) ko "no pod IP: $(cat $T/l/view/hosts)";; esac
 printf '{"name":"cli","kind":"job","net":"host","cmd":["sh","-c","curl -s -m 2 http://alpha:%s/id; curl -s -m 2 http://beta.colony:%s/id; curl -s -m 2 http://alpha-0.alpha:%s/id"],"backoff_limit":0}' $SP $SP $SP > $T/cli.json; $C apply -f $T/cli.json >/dev/null

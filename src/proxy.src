@@ -315,7 +315,12 @@ func sync_services(svcs, host, started) {
 			envs = envs + k8s_env_name(sv.name) + "_SERVICE_HOST=" + sv.cluster_ip + "\n" + k8s_env_name(sv.name) + "_SERVICE_PORT=" + str(sv.cport) + "\n"
 		}
 		if sv.name != "localhost" {
-			hl = hl + at + " " + sv.name + " " + sv.name + ".colony\n"
+			al := ""
+			if sv.alias != "" {
+				// NAME.NS and the Kubernetes form NAME.NS.svc.cluster.local
+				al = " " + sv.alias + " " + sv.alias + ".svc.cluster.local"
+			}
+			hl = hl + at + " " + sv.name + " " + sv.name + ".colony" + al + "\n"
 		}
 	}
 	if read_file(home()+"/svcenv") != envs {

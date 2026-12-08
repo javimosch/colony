@@ -229,6 +229,27 @@ colony registry list          # hosts and users, never passwords
 `colony pull IMAGE` fetches ahead of time. `tests/oci.sh` runs against a local
 registry. The real `nginx:1.27-alpine` from Docker Hub was checked by hand.
 
+## Namespaces and quotas
+
+```sh
+colony quota set team-a --pods 10 --mem 4G --cpu 2
+colony get -n team-a          # only that namespace's instances
+colony namespaces             # each namespace: pods, instances, quota
+colony namespace delete team-a
+```
+
+- A pod's `"namespace"` field groups it (default `default`). A service is
+  also named `NAME.NS` and `NAME.NS.svc.cluster.local` in the jails' hosts.
+- A quota caps a namespace's instances, memory and CPU, summed over its
+  pods. `apply` refuses a pod that would exceed it. Under a memory or CPU
+  quota every pod must set `mem` or `cpu`. Quotas are kept in `export`.
+- `namespace delete` removes the namespace's pods and its quota.
+- `colony convert` keeps `metadata.namespace` and turns a `ResourceQuota`
+  into a `colony quota set` line in the notes.
+
+**Limit:** pod names are unique across the whole cluster, not per namespace,
+and there is no per-namespace access control (RBAC).
+
 ## Volumes
 
 ```json
