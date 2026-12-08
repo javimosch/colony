@@ -2,7 +2,7 @@
   "colony": "a lightweight orchestrator whose pods are cell jails",
   "one_liner": "Declare pods as JSON; colony keeps their instances running as cell jails on one machine or across a few nodes.",
   "model": {
-    "pod": "a JSON spec: name, cmd[], replicas, restart, net, mem, probe[], expose, binds[], volumes[], files[], expose_mode, oci, volume_mib, startup, startup_timeout_ms, cpu, port, ingress[], schedule, tz, concurrency, tolerations[], affinity[], anti_affinity[], topology, prefer[], priority, image, env[], secrets[]",
+    "pod": "a JSON spec: name, cmd[], replicas, restart, net, mem, probe[], expose, binds[], volumes[] (NAME[/sub/dir]:/target[:ro]), scratch[] (emptied at each start), files[], expose_mode, oci, volume_mib, startup, startup_timeout_ms, cpu, port, ingress[], schedule, tz, concurrency, tolerations[], affinity[], anti_affinity[], topology, prefer[], priority, image, env[], secrets[]",
     "instance": "one replica of a pod, named <pod>-<i>, running as a detached cell jail on one node",
     "local mode": "no server: desired state is $COLONY_HOME/pods, `colony agent` reconciles it",
     "cluster mode": "`colony server` holds desired state and places instances; `colony node` runs them; the CLI talks to the server when COLONY_SERVER is set",
@@ -66,12 +66,12 @@
     "export [--with-secrets] | import -f FILE": "back up / restore the server's desired state; import validates everything before writing",
     "feedback MESSAGE [-kind bug|idea|praise|note] [-context TEXT]": "send feedback to the relay; never fails",
     "update [--check] [--force] | install [--prefix] | uninstall [--prefix]": "self-update from GitHub releases (exit 5 = update available with --check); install copies the binary to ~/.local/bin",
-    "volumes | volume release NAME": "list volume→node bindings; release drops one so the next placement starts empty on any node (the old data stays on the old node)",
     "config set NAME | config delete NAME | config list": "manage configs (values mounted as files); set reads the value from stdin",
     "convert -f FILE|- [--dir DIR] [--with-secrets]": "Kubernetes YAML -> colony pods, configs, secrets as JSON, with a note for every field dropped or changed; --dir writes one file per pod plus configs/, secrets/ (only with --with-secrets) and apply.sh",
     "pull IMAGE": "pull an OCI image and build its spore initrd now (the agent does this itself on first use)",
     "registry set HOST | registry delete HOST | registry list": "logins for private registries; set reads user:password (or user:token) from stdin; list never shows passwords",
-    "cron SCHEDULE": "print the next run times of a cron schedule (--tz, --count, --from epoch seconds)"
+    "cron SCHEDULE": "print the next run times of a cron schedule (--tz, --count, --from epoch seconds)",
+    "volumes | volume move NAME --to NODE | volume delete NAME | volume release NAME": "volumes: list (node, size_kb, used_by). move: stop its pods, copy to NODE (sha256-checked), rebind, remove the old copy. delete: remove the data (refused while in use). release: drop only the binding"
   },
   "examples": [
     {

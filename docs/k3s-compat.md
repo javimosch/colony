@@ -16,7 +16,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 - **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
 - **Sidecars:** each sidecar becomes its own pod.
 
-## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% at v1.8.0, about 71% now
+## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% at v1.8.0, about 72% now
 
 | Kubernetes feature | colony at v1.5.0 (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
@@ -31,7 +31,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 | Ops | events, remote logs, Prometheus `/metrics`, TLS + node join tokens, export/import; one control-plane server, no HA, no RBAC, no namespaces | ~40% |
 | Networking (Services, DNS, Ingress) | TCP port on every node (like NodePort); cluster IPs (127.77/16) and pod IPs (127.78/16) served by each node's proxy, names resolve to them, a service port shared across services, `*_SERVICE_HOST/PORT`; HTTP Ingress by host and path (`convert` maps Ingress); live `/colony/services.env`. Loopback-only (host-network pods), no TLS at the ingress, no network policies | ~65% (20%) |
 | StatefulSet | `kind: stateful`: stable names (name-0 ...), ordered start (each waits for the previous to be Running and ready), a volume per replica (data-name-0, pinned to its node), each replica's address in `/colony/services.env`; no per-replica DNS name, no partitioned rollouts, no PersistentVolumes | ~70% (30%) |
-| Volumes | host binds, node-pinned named volumes (directories, or ext4 disks for `oci` pods, up to four per VM), config/secret files; no PersistentVolumes or storage drivers, no replication | ~40% (25%) |
+| Volumes | host binds, node-pinned named volumes (directories, or ext4 disks for `oci` pods, up to four per VM), sub-directory mounts (subPath), scratch dirs (emptyDir), list with sizes and users, delete, move between live nodes with a checksum; config/secret files; no storage drivers, replication or quotas | ~55% (25%) |
 | kubectl, YAML/Helm, CRDs, operators | `colony convert` (YAML in, one way); no kubectl, no CRDs or operators | ~15% (0%) |
 | DaemonSet | `kind: daemon`: one instance per Ready node matching `node_selector`, named name-<node>, node-local volumes; a joining node gets one, a cordoned node loses it; no tolerations or update strategy | ~70% (10%) |
 

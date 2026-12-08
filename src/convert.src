@@ -494,6 +494,7 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	vols := []string{}
 	binds := []string{}
 	files := []string{}
+	scratch := []string{}
 	vct := ""
 	for _, vi := range ykids(m, base, "spec.volumeClaimTemplates") {
 		vct = vct + yv(m, base, "spec.volumeClaimTemplates."+vi+".metadata.name") + "\n"
@@ -503,8 +504,14 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		vn := yv(m, base, mp+".name")
 		mpath := yv(m, base, mp+".mountPath")
 		ro := yv(m, base, mp+".readOnly") == "true"
-		if yv(m, base, mp+".subPath") != "" {
-			cv_note(acc, what, "volumeMount "+vn+": subPath dropped")
+		sub := yv(m, base, mp+".subPath")
+		vsub := ""
+		if sub != "" && sub_ok(sub) {
+			vsub = "/" + sub
+		}
+		if sub != "" && vsub == "" {
+			cv_note(acc, what, "volumeMount "+vn+" at "+mpath+" dropped: subPath "+sub+" is not a plain relative path")
+			continue
 		}
 		vp := ""
 		for _, vj := range ykids(m, base, ps+".volumes") {
@@ -519,9 +526,9 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		if vp == "" && contains("\n"+vct, "\n"+vn+"\n") {
 			if kind == "StatefulSet" {
 				// colony names it vn-<instance>: data-web-0, as Kubernetes does
-				vols = append(vols, k_name(vn)+":"+cv_top(mpath, vn, what, acc)+mode)
+				vols = append(vols, k_name(vn)+vsub+":"+cv_top(mpath, vn, what, acc)+mode)
 			} else {
-				vols = append(vols, k_name(name+"-"+vn)+":"+cv_top(mpath, vn, what, acc)+mode)
+				vols = append(vols, k_name(name+"-"+vn)+vsub+":"+cv_top(mpath, vn, what, acc)+mode)
 			}
 			if reps > 1 && kind != "StatefulSet" {
 				cv_note(acc, what, "volumeClaimTemplate "+vn+": one volume shared by all replicas, on one node (k8s gives each replica its own)")
@@ -529,7 +536,7 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		} else if vp == "" {
 			cv_note(acc, what, "volumeMount "+vn+" has no volume: dropped")
 		} else if yk(m, base, vp+".persistentVolumeClaim") == "map" {
-			vols = append(vols, k_name(yv(m, base, vp+".persistentVolumeClaim.claimName"))+":"+cv_top(mpath, vn, what, acc)+mode)
+			vols = append(vols, k_name(yv(m, base, vp+".persistentVolumeClaim.claimName"))+vsub+":"+cv_top(mpath, vn, what, acc)+mode)
 		} else if yk(m, base, vp+".configMap") == "map" || yk(m, base, vp+".secret") == "map" {
 			src := "config"
 			obj := yv(m, base, vp+".configMap.name")
@@ -560,7 +567,11 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		} else if yk(m, base, vp+".hostPath") == "map" {
 			binds = append(binds, yv(m, base, vp+".hostPath.path")+":"+cv_top(mpath, vn, what, acc)+mode)
 		} else if yk(m, base, vp+".emptyDir") == "map" {
-			cv_note(acc, what, "emptyDir "+vn+" ("+mpath+") dropped: each jail has a private /tmp")
+			if mpath == "/tmp" {
+				cv_note(acc, what, "emptyDir "+vn+" at /tmp dropped: each jail already has a private /tmp")
+			} else {
+				scratch = append(scratch, cv_top(mpath, vn, what, acc))
+			}
 		} else {
 			cv_note(acc, what, "volume "+vn+": this volume type is not supported: dropped")
 		}
@@ -585,6 +596,9 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	f = replace(f, ",\"cmd\":"+cv_strs(cmd)+",", ",\"cmd\":"+cv_strs(ncmd)+",")
 	if len(vols) > 0 {
 		f = f + ",\"volumes\":" + cv_strs(vols)
+	}
+	if len(scratch) > 0 {
+		f = f + ",\"scratch\":" + cv_strs(scratch)
 	}
 	if len(binds) > 0 {
 		f = f + ",\"binds\":" + cv_strs(binds)

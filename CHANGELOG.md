@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Volumes: `colony volume move NAME --to NODE` (streamed over the node API,
+  sha256-checked, pods stop and follow, the old copy is removed),
+  `colony volume delete NAME` (refused while in use), sizes and users in
+  `colony volumes`; sub-directory mounts (`NAME/sub:/target`, convert maps
+  `subPath`) and `scratch` dirs (convert maps `emptyDir`).
+- Removing a directory tree never follows a symlink.
 - Cluster IPs: every exposed pod gets a stable address in 127.77/16, proxied
   on every node; names resolve to it; `port` sets the service port, so
   services can share one; `NAME_SERVICE_HOST/PORT`.

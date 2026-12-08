@@ -106,6 +106,20 @@ func schedule() (r) {
 	// higher priority is placed first (stable within one priority)
 	for _, a := range by_priority(want) {
 		cur := trim(read_file(sdir() + "/assign/" + a.inst))
+		mvw := ""
+		for _, vn := range vol_names(a.pod, a.inst) {
+			if file_size(sdir()+"/vmove/"+vn) >= 0 {
+				mvw = "volume " + vn + " is moving (" + replace(trim(read_file(sdir()+"/vmove/"+vn)), " ", " -> ") + ")"
+			}
+		}
+		if mvw != "" {
+			if cur != "" {
+				remove(sdir() + "/assign/" + a.inst)
+				moves = moves + 1
+			}
+			sched_reason(a.inst, mvw)
+			continue
+		}
 		if cur != "" && has(load, cur) && !tolerates(a.pod.tolerations, live[lix[cur]].taints, "NoExecute") {
 			// a NoExecute taint it does not tolerate: evict, then place again
 			remove(sdir() + "/assign/" + a.inst)
@@ -398,11 +412,67 @@ func handle(req) (r) {
 				if i > 0 {
 					out = out + ","
 				}
-				out = out + "{\"name\":" + json_quote(vn) + ",\"node\":" + json_quote(trim(read_file(sdir()+"/volumes/"+vn))) + "}"
+				vh := trim(read_file(sdir() + "/volumes/" + vn))
+				kb := -1
+				for _, n := range load_nodes() {
+					if n.name == vh {
+						for _, e := range n.vols {
+							if has_prefix(e, vn+"=") {
+								kb = parse_int(substr(e, len(vn)+1, len(e)))
+							}
+						}
+					}
+				}
+				mv := trim(read_file(sdir() + "/vmove/" + vn))
+				out = out + "{\"name\":" + json_quote(vn) + ",\"node\":" + json_quote(vh) + ",\"size_kb\":" + str(kb) + ",\"used_by\":" + json(vol_users(expand_on(load_pods_in(sdir()+"/pods"), daemon_nodes()), vn)) + ",\"moving\":" + json_quote(mv) + "}"
 			}
 			return ok_json(out + "]")
 		}
-		vn := param(req.path, "/v1/volumes/")
+		vn := param(path_of(req.path), "/v1/volumes/")
+		if req.method == "POST" && has_suffix_s(vn, "/delete") {
+			vn = substr(vn, 0, len(vn)-7)
+			holder := trim(read_file(sdir() + "/volumes/" + vn))
+			if !valid_name(vn) || holder == "" {
+				return jerr("404 Not Found", "no volume "+vn)
+			}
+			us := vol_users(expand_on(load_pods_in(sdir()+"/pods"), daemon_nodes()), vn)
+			if len(us) > 0 {
+				return jerr("409 Conflict", "volume "+vn+" is used by "+join(us, ", ")+": delete or change those pods first")
+			}
+			mkdir(sdir() + "/vdelete")
+			write_file(sdir()+"/vdelete/"+vn+"@"+holder, str(now_ms()))
+			remove(sdir() + "/volumes/" + vn)
+			emit_event(sdir(), "Warning", "VolumeDeleted", vn, "its data on "+holder+" is being removed")
+			return ok_json("{\"ok\":true,\"deleted\":" + json_quote(vn) + ",\"node\":" + json_quote(holder) + "}")
+		}
+		if req.method == "POST" && has_suffix_s(vn, "/move") {
+			vn = substr(vn, 0, len(vn)-5)
+			to := query(req, "to")
+			from := trim(read_file(sdir() + "/volumes/" + vn))
+			if !valid_name(vn) || from == "" {
+				return jerr("404 Not Found", "no volume "+vn+" (it is bound to a node on first use)")
+			}
+			if to == from {
+				return jerr("400 Bad Request", "volume "+vn+" is already on "+to)
+			}
+			tl := false
+			for _, n := range daemon_nodes() {
+				if n.name == to {
+					tl = true
+				}
+			}
+			if !tl {
+				return jerr("400 Bad Request", "node "+to+" is not Ready (or cordoned)")
+			}
+			fn := parse(read_file(sdir()+"/nodes/"+from+".json"), NodeStatus{})
+			if fn.api_port <= 0 || !node_live(fn, now_ms()) {
+				return jerr("409 Conflict", "node "+from+", which holds "+vn+", must be Ready with its node API on to send it")
+			}
+			mkdir(sdir() + "/vmove")
+			write_file(sdir()+"/vmove/"+vn, from+" "+to)
+			emit_event(sdir(), "Normal", "VolumeMoving", vn, "from "+from+" to "+to+"; its pods stop until it arrives")
+			return ok_json("{\"ok\":true,\"moving\":" + json_quote(vn) + ",\"from\":" + json_quote(from) + ",\"to\":" + json_quote(to) + "}")
+		}
 		if req.method == "DELETE" && valid_name(vn) {
 			if remove(sdir()+"/volumes/"+vn) != 0 {
 				return jerr("404 Not Found", "no volume "+vn)
@@ -601,6 +671,35 @@ func handle(req) (r) {
 			}
 		}
 		write_file(sdir()+"/nodes/"+n.name+".json", json(n))
+		for _, mvn := range n.moved {
+			mvs := split(trim(read_file(sdir()+"/vmove/"+mvn)), " ")
+			if valid_name(mvn) && len(mvs) == 2 && mvs[1] == n.name {
+				write_file(sdir()+"/volumes/"+mvn, n.name)
+				remove(sdir() + "/vmove/" + mvn)
+				mkdir(sdir() + "/vdelete")
+				write_file(sdir()+"/vdelete/"+mvn+"@"+mvs[0], str(now_ms()))
+				emit_event(sdir(), "Normal", "VolumeMoved", mvn, "now on "+n.name+"; the copy on "+mvs[0]+" is removed")
+			}
+		}
+		// delete orders for this node, dropped once it no longer reports the volume
+		dels := []string{}
+		for _, f := range list_dir(sdir() + "/vdelete") {
+			at := index(f, "@")
+			if at > 0 && substr(f, at+1, len(f)) == n.name {
+				dv := substr(f, 0, at)
+				still := false
+				for _, e := range n.vols {
+					if has_prefix(e, dv+"=") {
+						still = true
+					}
+				}
+				if still && trim(read_file(sdir()+"/volumes/"+dv)) != n.name {
+					dels = append(dels, dv)
+				} else if !still {
+					remove(sdir() + "/vdelete/" + f)
+				}
+			}
+		}
 		mine := []Assign{}
 		pods := load_pods_in(sdir() + "/pods")
 		for _, a := range expand_on(pods, daemon_nodes()) {
@@ -627,7 +726,31 @@ func handle(req) (r) {
 				sec = append(sec, Secret{name: k, value: read_file(sdir() + "/secrets/" + k)})
 			}
 		}
-		return ok_json("{\"secrets\":" + json(sec) + ",\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view(), sdir())) + "}")
+		// volumes to copy here: once the sending node runs nothing that uses them
+		pulls := []VolPull{}
+		for _, mvn := range list_dir(sdir() + "/vmove") {
+			mvs := split(trim(read_file(sdir()+"/vmove/"+mvn)), " ")
+			if len(mvs) != 2 || mvs[1] != n.name {
+				continue
+			}
+			fn := parse(read_file(sdir()+"/nodes/"+mvs[0]+".json"), NodeStatus{})
+			busy := false
+			for _, fi := range fn.instances {
+				for _, a := range expand_on(pods, daemon_nodes()) {
+					if a.inst == fi.name && fi.pid > 0 {
+						for _, vn2 := range vol_names(a.pod, a.inst) {
+							if vn2 == mvn {
+								busy = true
+							}
+						}
+					}
+				}
+			}
+			if !busy && node_live(fn, now_ms()) {
+				pulls = append(pulls, VolPull{name: mvn, url: "http://" + fn.addr + ":" + str(fn.api_port) + "/v1/volumes/" + mvn, token: node_token_for(mvs[0])})
+			}
+		}
+		return ok_json("{\"secrets\":" + json(sec) + ",\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view(), sdir())) + ",\"pulls\":" + json(pulls) + ",\"deletes\":" + json(dels) + "}")
 	}
 	return jerr("404 Not Found", "no such route")
 }
@@ -683,6 +806,47 @@ func node_handle(req) (r) {
 	}
 	if !authed(req) {
 		return jerr("401 Unauthorized", "missing or wrong bearer token")
+	}
+	if req.method == "GET" && index(req.path, "/v1/volumes/") == 0 {
+		// colony volume move: NAME.sha packs it (tar, or the disk image as is)
+		// and answers its sha256; NAME.data streams the packed file
+		rest := param(path_of(req.path), "/v1/volumes/")
+		vn := substr(rest, 0, index(rest, "."))
+		ext := substr(rest, index(rest, ".")+1, len(rest))
+		if index(rest, ".") <= 0 || !valid_name(vn) {
+			return jerr("400 Bad Request", "bad volume name")
+		}
+		pk := home() + "/run/.out-" + vn
+		kind := "dir"
+		if file_size(home()+"/volumes/"+vn+".img") >= 0 {
+			kind = "img"
+			pk = home() + "/volumes/" + vn + ".img"
+		}
+		if ext == "sha" {
+			if kind == "dir" {
+				if !is_dir(home()+"/volumes/"+vn) || system("tar -C "+shq(home()+"/volumes/"+vn)+" -cf "+shq(pk)+" .") != 0 {
+					return jerr("404 Not Found", "no volume "+vn+" on this node")
+				}
+			}
+			_, sh, _ := exec("sha256sum " + shq(pk))
+			return ok_json("{\"kind\":\"" + kind + "\",\"sha256\":" + json_quote(substr(trim(sh), 0, 64)) + ",\"bytes\":" + str(file_size(pk)) + "}")
+		}
+		if ext == "data" && file_size(pk) >= 0 {
+			return stream_response("200 OK", "application/octet-stream", func(conn) {
+				off := 0
+				for {
+					b := read_file_at(pk, off, 1048576)
+					if len(b) == 0 || write_bytes(conn, b) < 0 {
+						break
+					}
+					off = off + len(b)
+				}
+				if kind == "dir" {
+					remove(pk)
+				}
+			})
+		}
+		return jerr("404 Not Found", "no packed volume "+vn)
 	}
 	if req.method == "GET" && index(req.path, "/v1/logs/") == 0 {
 		inst := param(path_of(req.path), "/v1/logs/")

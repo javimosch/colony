@@ -240,11 +240,31 @@ top-level path in the jail (`:ro` for read-only). In a cluster the volume binds
 to the node where it is first placed. From then on the pod runs only on that
 node. If the node goes down the instance waits, with the reason shown in
 `colony get`, rather than starting empty somewhere else. It comes back with its
-data when the node returns (`tests/volumes.sh`). `colony volumes` lists the
-bindings. `colony volume release NAME` drops one, and the next placement then
-starts empty on any node. colony never deletes volume data. Not done: volume
-replication or moving data between nodes, sizes or quotas, and volumes for
-spore pods.
+data when the node returns (`tests/volumes.sh`). 
+
+**Managing volumes:**
+- `colony volumes` lists each volume with its node, size (KiB, refreshed
+  every 30 s) and the instances that use it.
+- `colony volume move NAME --to NODE` copies a volume to another node. Its
+  pods stop first. The sending node packs the data, and the receiving node
+  pulls it over the node API, checks its sha256, then swaps it in. The binding
+  and the pods follow, and the old copy is removed. Both nodes must be Ready.
+  `tests/volops.sh` checks that the data arrives intact and the pod resumes
+  with its history.
+- `colony volume delete NAME` removes the data. It is refused while any pod
+  uses the volume. Links inside the volume are removed, never followed.
+- `colony volume release NAME` drops only the binding: the data stays on the
+  old node, and the next placement starts empty.
+
+**Sub-directories and scratch space:**
+- `"volumes":["data/conf/app:/conf"]` mounts one sub-directory of a volume
+  (like `subPath`). It is not available for `oci` disk volumes.
+- `"scratch":["/cache"]` is an empty directory for each start of an instance,
+  removed when the instance stops (like `emptyDir`). `colony convert` maps
+  `emptyDir` to it.
+
+Not done: replication, quotas, and moving a volume off a node that is down
+(the data is on that node).
 
 ## Example: machin-esetres (S3-compatible object store)
 

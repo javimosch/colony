@@ -109,4 +109,27 @@ grep -q "hello from a configmap" $T/logs/web-0.log && ok "ConfigMap file mounted
 grep -q "pw=s3cr3t level=debug" $T/logs/web-0.log && ok "secretKeyRef and configMapKeyRef env arrive" || ko "env: $(head -3 $T/logs/web-0.log)"
 curl -sf -m 2 http://127.0.0.1:$SP/ >/dev/null && ok "Service port answers through colony's proxy" || ko "service"
 waitfor 'grep -q tick-ran $T/logs/tick-0.log 2>/dev/null' && ok "CronJob ran on its schedule (a cron minute shortened to 1 s)" || ko "job"
+cat > $T/ed.yaml <<'YEOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: app}
+spec:
+  template:
+    spec:
+      containers:
+      - name: app
+        image: x
+        command: ["run"]
+        volumeMounts:
+        - {name: cache, mountPath: /cache}
+        - {name: t, mountPath: /tmp}
+        - {name: d, mountPath: /etc/app, subPath: conf/app}
+        - {name: d, mountPath: /bad, subPath: ../up}
+      volumes:
+      - {name: cache, emptyDir: {}}
+      - {name: t, emptyDir: {}}
+      - {name: d, persistentVolumeClaim: {claimName: data}}
+YEOF
+o=$($C convert -f $T/ed.yaml)
+echo "$o" | grep -q '"volumes":\["data/conf/app:/d"\],"scratch":\["/cache"\]' && echo "$o" | grep -q "dropped: subPath ../up" && ok "emptyDir -> scratch, subPath -> NAME/sub, a bad subPath drops the mount" || ko "emptydir/subpath: $o"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

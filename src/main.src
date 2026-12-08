@@ -72,7 +72,7 @@ func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, api
 	started["ingress-port"] = ingressport
 	for {
 		arena {
-			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, cpu_capacity: cpucap, labels: labels, taints: taints, api_port: apiport, instances: local_status(name)})
+			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, cpu_capacity: cpucap, labels: labels, taints: taints, moved: list_dir(home() + "/run/moved"), vols: vol_sizes(), api_port: apiport, instances: local_status(name)})
 			status, out, err := http_request("POST", server_url()+"/v1/heartbeat", auth_headers(), hb)
 			if err == "" && status == 200 {
 				beat := parse(out, Beat{})
@@ -83,6 +83,25 @@ func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, api
 				}
 				n := reconcile_list(beat.assign)
 				sync_services(beat.services, svchost, started)
+				// volume moves: copy in the background; forget "moved" once the server took it
+				inpull := make(map[string]int)
+				for _, vp := range beat.pulls {
+					inpull[vp.name] = 1
+					if valid_name(vp.name) && file_size(home()+"/run/pulling-"+vp.name) < 0 && file_size(home()+"/run/moved/"+vp.name) < 0 {
+						write_file(home()+"/run/pulling-"+vp.name, str(now_ms()))
+						go vol_pull(vp)
+					}
+				}
+				for _, mv := range list_dir(home() + "/run/moved") {
+					if !has(inpull, mv) {
+						remove(home() + "/run/moved/" + mv)
+					}
+				}
+				for _, dv := range beat.deletes {
+					if len(vol_users(beat.assign, dv)) == 0 && vol_delete_local(dv) {
+						eprintln("{\"volume_deleted\":" + json_quote(dv) + "}")
+					}
+				}
 				if n > 0 {
 					eprintln("{\"actions\":" + str(n) + "}")
 				}
@@ -125,6 +144,8 @@ func help_json() (r) {
 		"\"convert\":{\"args\":[],\"flags\":[\"-f FILE|-\",\"--dir DIR\",\"--with-secrets\",\"--kernel PATH\"],\"auth\":false}," +
 		"\"config set|delete|list\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true,\"stdin\":\"value for set\"}," +
 		"\"volume release\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
+		"\"volume delete\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
+		"\"volume move\":{\"args\":[\"name\"],\"flags\":[\"--to <node>\"],\"auth\":true}," +
 		"\"token\":{\"args\":[\"create|revoke|list\",\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"export\":{\"args\":[],\"flags\":[\"--with-secrets\"],\"auth\":true}," +
 		"\"import\":{\"args\":[],\"flags\":[\"-f <file>\"],\"auth\":true}," +
@@ -450,17 +471,45 @@ func main() {
 			println(api("GET", "/v1/volumes", ""))
 		} else {
 			out := "["
-			for i, vn := range list_dir(home() + "/volumes") {
+			want := expand(load_pods_in(home() + "/pods"))
+			for i, e := range vol_sizes() {
 				if i > 0 {
 					out = out + ","
 				}
-				out = out + "{\"name\":" + json_quote(vn) + ",\"node\":\"local\"}"
+				vn := substr(e, 0, index(e, "="))
+				out = out + "{\"name\":" + json_quote(vn) + ",\"node\":\"local\",\"size_kb\":" + substr(e, index(e, "=")+1, len(e)) + ",\"used_by\":" + json(vol_users(want, vn)) + "}"
 			}
 			println(out + "]")
 		}
 	} else if c == "volume" {
-		if len(a) < 4 || a[2] != "release" || !valid_name(a[3]) {
-			die(80, "invalid_arguments", "volume release NAME", "colony volume release media")
+		if len(a) < 4 || (a[2] != "release" && a[2] != "delete" && a[2] != "move") || !valid_name(a[3]) {
+			die(80, "invalid_arguments", "volume release NAME | volume delete NAME | volume move NAME --to NODE", "colony volume move media --to n2")
+		}
+		if a[2] == "delete" {
+			if remote {
+				println(api("POST", "/v1/volumes/"+a[3]+"/delete", ""))
+				exit(0)
+			}
+			us := vol_users(expand(load_pods_in(home()+"/pods")), a[3])
+			if len(us) > 0 {
+				die(100, "in_use", "volume "+a[3]+" is used by "+join(us, ", "), "colony delete POD first")
+			}
+			if !vol_delete_local(a[3]) {
+				die(92, "not_found", "no volume "+a[3], "colony volumes")
+			}
+			println("{\"ok\":true,\"deleted\":" + json_quote(a[3]) + "}")
+			exit(0)
+		}
+		if a[2] == "move" {
+			to := flag(a, "--to", "")
+			if !valid_name(to) {
+				die(80, "invalid_arguments", "volume move NAME --to NODE", "colony volume move media --to n2")
+			}
+			if !remote {
+				die(80, "needs_server", "volume move acts on a cluster", "COLONY_SERVER=http://ctl:7470 colony volume move "+a[3]+" --to "+to)
+			}
+			println(api("POST", "/v1/volumes/"+a[3]+"/move?to="+to, ""))
+			exit(0)
 		}
 		if !remote {
 			die(80, "needs_server", "volume release acts on a cluster (locally, volumes never move)", "COLONY_SERVER=http://ctl:7470 colony volume release "+a[3])

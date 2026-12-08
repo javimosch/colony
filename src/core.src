@@ -46,6 +46,7 @@ type Pod struct {
 	topology string
 	prefer []string
 	priority int
+	scratch []string
 }
 
 type Inst struct {
@@ -79,6 +80,15 @@ type Beat struct {
 	assign []Assign
 	services []Svc
 	secrets []Secret
+	pulls []VolPull
+	deletes []string
+}
+
+// a volume this node copies from another node (colony volume move)
+type VolPull struct {
+	name string
+	url string
+	token string
 }
 
 type Secret struct {
@@ -99,6 +109,8 @@ type NodeStatus struct {
 	cpu_capacity int
 	labels []string
 	taints []string
+	moved []string
+	vols []string
 	api_port int
 	instances []Inst
 }
@@ -241,8 +253,11 @@ func check_pod(raw) (r) {
 	vseen := make(map[string]int)
 	for _, v := range p.volumes {
 		vp := split(v, ":")
-		if len(vp) < 2 || len(vp) > 3 || !valid_name(vp[0]) || (len(vp) == 3 && vp[2] != "ro" && vp[2] != "rw") {
-			return "volumes entries are NAME:/jail/dir[:ro|rw], NAME is [a-z0-9-]{1,48}"
+		if len(vp) < 2 || len(vp) > 3 || !valid_name(vol_base(v)) || !sub_ok(vol_sub(v)) || (len(vp) == 3 && vp[2] != "ro" && vp[2] != "rw") {
+			return "volumes entries are NAME[/sub/dir]:/jail/dir[:ro|rw], NAME is [a-z0-9-]{1,48}"
+		}
+		if vol_sub(v) != "" && p.oci != "" {
+			return "an oci pod's volume is a whole disk: no NAME/sub/dir"
 		}
 		dst := vp[1]
 		if len(dst) < 2 || index(dst, "/") != 0 || index(substr(dst, 1, len(dst)), "/") >= 0 || dst == "/usr" || dst == "/app" && p.image != "" {
@@ -252,6 +267,18 @@ func check_pod(raw) (r) {
 			return "two mounts use " + dst
 		}
 		vseen[dst] = 1
+	}
+	for _, t := range p.scratch {
+		if len(t) < 2 || index(t, "/") != 0 || index(substr(t, 1, len(t)), "/") >= 0 || t == "/usr" || t == "/tmp" || t == "/colony" {
+			return "scratch targets are new top-level directories (e.g. /cache): emptied at every start"
+		}
+		if has(vseen, t) {
+			return "two mounts use " + t
+		}
+		vseen[t] = 1
+	}
+	if len(p.scratch) > 0 && p.runtime == "spore" {
+		return "runtime spore has no scratch dirs (its guest filesystem is already per run)"
 	}
 	for _, b := range p.binds {
 		bd := split(b, ":")
@@ -467,7 +494,7 @@ func load_pods_in(dir) (r) {
 
 // desired instances of a pod set, in stable order
 func expand(pods) (r) {
-	return expand_on(pods, []NodeStatus{NodeStatus{name: "local", addr: "", at: 0, mem_capacity: 0, cpu_capacity: 0, labels: []string{}, taints: []string{}, api_port: 0, instances: []Inst{}}})
+	return expand_on(pods, []NodeStatus{NodeStatus{name: "local", addr: "", at: 0, mem_capacity: 0, cpu_capacity: 0, labels: []string{}, taints: []string{}, moved: []string{}, vols: []string{}, api_port: 0, instances: []Inst{}}})
 }
 
 // kind daemon: one instance per given node that matches node_selector,
@@ -545,11 +572,25 @@ func start(p, inst) (r) {
 		vd := home() + "/volumes/" + vol_name(p, inst, v)
 		mkdir(home() + "/volumes")
 		mkdir(vd)
+		if vol_sub(v) != "" {
+			vd = vd + "/" + vol_sub(v)
+			system("mkdir -p " + shq(vd))
+		}
 		mode := "rw"
 		if len(vp) == 3 {
 			mode = vp[2]
 		}
 		c = c + " --bind " + shq(vd+":"+vp[1]+":"+mode)
+	}
+	if len(p.scratch) > 0 {
+		// emptyDir: fresh for every start, removed at stop
+		sd := runf(inst, "scratch")
+		clear_tree(sd)
+		mkdir(sd)
+		for _, t := range p.scratch {
+			mkdir(sd + t)
+			c = c + " --bind " + shq(sd+t+":"+t+":rw")
+		}
 	}
 	c = c + render_files(p, inst)
 	mkdir(home() + "/view")
@@ -621,14 +662,20 @@ func stop(inst) {
 	remove(runf(inst, "port2"))
 	remove(runf(inst, "hosts"))
 	clear_tree(runf(inst, "files"))
+	clear_tree(runf(inst, "scratch"))
 }
 
 // remove a directory tree we created, one entry at a time (unlink/rmdir, no
 // shell, no rm -rf): used only for an instance's rendered files
+// remove a tree with MFL remove() only. A symlink is removed as a link and
+// never followed: pod-written data may hold a link to / or anywhere.
 func clear_tree(d) {
+	if is_symlink(d) {
+		remove(d)
+		return
+	}
 	for _, e := range list_dir(d) {
 		clear_tree(d + "/" + e)
-		remove(d + "/" + e)
 	}
 	remove(d)
 }
@@ -1638,9 +1685,43 @@ func vol_digest(p) (r) {
 	return "|v" + json(p.volumes)
 }
 
+// NAME of "NAME/sub/dir:/target:mode", and the sub path ("" for the whole volume)
+func vol_base(v) (r) {
+	return split(split(v, ":")[0], "/")[0]
+}
+
+func vol_sub(v) (r) {
+	h := split(v, ":")[0]
+	i := index(h, "/")
+	if i < 0 {
+		return ""
+	}
+	return substr(h, i+1, len(h))
+}
+
+func sub_ok(s) (r) {
+	if s == "" {
+		return true
+	}
+	if len(s) > 200 {
+		return false
+	}
+	for _, seg := range split(s, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return false
+		}
+		for _, k := range upto(len(seg)) {
+			if !contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-", substr(seg, k, k+1)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // a volume's name on disk; kind stateful gives every replica its own (data-web-0)
 func vol_name(p, inst, v) (r) {
-	n := split(v, ":")[0]
+	n := vol_base(v)
 	if p.kind == "stateful" || p.kind == "daemon" {
 		return n + "-" + inst
 	}
@@ -2001,4 +2082,135 @@ func cron_should_start(p, inst, now) (r) {
 		write_file(runf(inst, "reason"), "waiting for schedule "+p.schedule)
 	}
 	return false
+}
+
+// ---- volume operations ----
+
+// instances (of these assignments) that mount volume name
+func vol_users(want, name) (r) {
+	r = []string{}
+	for _, a := range want {
+		for _, vn := range vol_names(a.pod, a.inst) {
+			if vn == name {
+				r = append(r, a.inst)
+			}
+		}
+	}
+}
+
+// the volumes on this node: directory volumes and ext4 disk images (NAME.img)
+func local_vols() (r) {
+	r = []string{}
+	for _, f := range sort(list_dir(home() + "/volumes")) {
+		if has_prefix(f, ".") || contains(f, ".new") {
+			continue
+		}
+		r = append(r, replace(f, ".img", ""))
+	}
+}
+
+func vol_path(name) (r) {
+	if file_size(home()+"/volumes/"+name+".img") >= 0 {
+		return home() + "/volumes/" + name + ".img"
+	}
+	return home() + "/volumes/" + name
+}
+
+// "name=KiB" per volume, refreshed at most every 30 s (du walks the data)
+func vol_sizes() (r) {
+	cf := home() + "/run/.volsizes"
+	if now_ms()-read_int(cf+".at") < 30000 && file_size(cf) >= 0 {
+		// sizes may be stale; the set of volumes never is
+		c := split_lines(read_file(cf))
+		names := []string{}
+		for _, e := range c {
+			names = append(names, substr(e, 0, index(e, "=")))
+		}
+		if join(names, ",") == join(local_vols(), ",") {
+			return c
+		}
+	}
+	out := []string{}
+	for _, v := range local_vols() {
+		_, du, _ := exec("du -sk " + shq(vol_path(v)) + " 2>/dev/null")
+		out = append(out, v+"="+str(parse_int(split(trim(du), "\t")[0])))
+	}
+	write_file(cf, join(out, "\n"))
+	write_file(cf+".at", str(now_ms()))
+	return out
+}
+
+func split_lines(s) (r) {
+	r = []string{}
+	for _, l := range split(s, "\n") {
+		if trim(l) != "" {
+			r = append(r, trim(l))
+		}
+	}
+}
+
+// remove a volume's data on this node (never following links); false if absent
+func vol_delete_local(name) (r) {
+	if !valid_name(name) {
+		return false
+	}
+	img := home() + "/volumes/" + name + ".img"
+	d := home() + "/volumes/" + name
+	if file_size(img) >= 0 {
+		remove(img)
+		remove(home() + "/run/.volsizes.at")
+		return true
+	}
+	if is_dir(d) && !is_symlink(d) {
+		clear_tree(d)
+		remove(home() + "/run/.volsizes.at")
+		return true
+	}
+	return false
+}
+
+// copy a volume from another node (colony volume move), in the background:
+// fetch NAME.sha (the sender packs it), then the packed file, check the
+// sha256, unpack beside, then swap in. Done -> run/moved/NAME.
+func vol_pull(vp) {
+	d := home() + "/volumes"
+	mkdir(d)
+	mkdir(home() + "/run/moved")
+	hdr := home() + "/run/.pull-" + vp.name + ".hdr"
+	system("umask 077 && : > " + shq(hdr))
+	write_file(hdr, "Authorization: Bearer "+vp.token+"\n")
+	tmp := d + "/.in-" + vp.name
+	_, meta, _ := exec("curl -sf -m 600 -H @" + shq(hdr) + " " + shq(vp.url+".sha"))
+	kind, _ := json_get(meta, ".kind")
+	want, _ := json_get(meta, ".sha256")
+	code := system("curl -sf -m 3600 -H @" + shq(hdr) + " -o " + shq(tmp) + " " + shq(vp.url+".data"))
+	remove(hdr)
+	_, got, _ := exec("sha256sum " + shq(tmp) + " 2>/dev/null")
+	if code != 0 || want == "" || "\""+substr(trim(got), 0, 64)+"\"" != want {
+		eprintln("{\"volume_pull\":" + json_quote(vp.name) + ",\"error\":\"transfer failed or checksum mismatch; will retry\"}")
+		remove(tmp)
+		remove(home() + "/run/pulling-" + vp.name)
+		return
+	}
+	if kind == "\"img\"" {
+		system("mv -f " + shq(tmp) + " " + shq(d+"/"+vp.name+".img"))
+	} else {
+		nd := d + "/" + vp.name + ".new"
+		clear_tree(nd)
+		mkdir(nd)
+		if system("tar -x -f "+shq(tmp)+" -C "+shq(nd)) != 0 {
+			eprintln("{\"volume_pull\":" + json_quote(vp.name) + ",\"error\":\"unpack failed; will retry\"}")
+			clear_tree(nd)
+			remove(tmp)
+			remove(home() + "/run/pulling-" + vp.name)
+			return
+		}
+		remove(tmp)
+		vol_delete_local(vp.name)
+		system("mv " + shq(nd) + " " + shq(d+"/"+vp.name))
+	}
+	remove(home() + "/run/.volsizes.at")
+	write_file(home()+"/run/moved/"+vp.name, str(now_ms()))
+	remove(home() + "/run/pulling-" + vp.name)
+	eprintln("{\"volume_pull\":" + json_quote(vp.name) + ",\"done\":true}")
 }
