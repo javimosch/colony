@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.9.0 (2026-12-08)
 
 - Limits are enforced where cgroups are not delegated: the agent pauses a
   process tree past its `cpu` budget and kills one past its `mem` (reason

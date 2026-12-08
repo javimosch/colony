@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 KVM guests are a second runtime class, still a spike (M19).
 
-**Status: v1.8.0 (M0–M21, stateful and daemon pods, OCI images with storage and private registries, startup probes, cpu requests, `colony convert`; examples: esetres, bkn, grange, vigie, poche, portier + machin-idp, machin-vault).** Not
+**Status: v1.9.0 (M0–M21, cluster IPs and Ingress, cron schedules, taints and affinity, volume move, namespaces with quotas and scoped tokens, HA standbys, `apply -f` Kubernetes YAML, enforced limits, stateful and daemon pods, OCI images with storage and private registries, startup probes, cpu requests, `colony convert`; examples: esetres, bkn, grange, vigie, poche, portier + machin-idp, machin-vault).** Not
 Kubernetes-compatible, no security review: 1.0 freezes the CLI, the pod spec and the HTTP API, it is not a security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
