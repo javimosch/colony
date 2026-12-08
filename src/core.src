@@ -203,6 +203,11 @@ func check_pod(raw) (r) {
 		if index(b, ":") <= 0 || index(b, "/") != 0 {
 			return "binds entries are /host/path:/jail/path[:ro|rw]"
 		}
+		bp := split(b, ":")
+		dst := bp[1]
+		if len(dst) < 2 || index(substr(dst, 1, len(dst)), "/") >= 0 || dst == "/usr" || dst == "/app" && p.image != "" {
+			return "bind target " + dst + " must be one new top-level directory (e.g. /data); cell cannot mount at nested paths like /opt/x or /var/lib/x"
+		}
 	}
 	if p.image != "" {
 		web := index(p.image, "https://") == 0 || index(p.image, "http://") == 0

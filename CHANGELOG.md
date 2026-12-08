@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Example: machin-esetres as a colony service (`examples/esetres.json`,
+  `tests/ex-esetres.sh`: REST + aws-cli SigV4 through the service port, data
+  kept across restarts).
+- `apply` rejects bind targets that cell cannot mount (anything but one
+  top-level directory) with exit 85, instead of the instance failing
+  with "rootfs assembly".
+
 ## v1.1.0 (2026-12-08)
 
 nginx in spore VMs, as a colony service.

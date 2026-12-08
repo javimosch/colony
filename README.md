@@ -71,6 +71,28 @@ unconfined. `secrets`, `binds` and `image` are still refused for spore pods.
 Native inbound forwarding in spore (sub-roadmap S4) would replace the relay.
 Findings: [docs/spore-spike.md](docs/spore-spike.md).
 
+## Example: machin-esetres (S3-compatible object store)
+
+[machin-esetres](https://github.com/javimosch/machin-esetres) as a colony
+service ([examples/esetres.json](examples/esetres.json)): the binary is bound
+read-only, the data directory read-write, and readiness is `/healthz`.
+`tests/ex-esetres.sh` checks the whole path through the service port: bearer
+PUT/GET, a 401 on a wrong token, objects kept across an instance restart, and
+a real `aws s3 cp` up and down with SigV4 (access key = bucket, secret = bucket
+token).
+
+```sh
+machin-esetres -d /srv/esetres/data bucket create media   # prints the bucket token once
+colony apply -f examples/esetres.json
+aws --endpoint-url http://NODE:9000 s3 cp file.pdf s3://media/file.pdf
+```
+
+The data is a host directory, so the pod must stay on the node that holds it.
+The example pins it with `node_selector: ["disk=esetres"]` (start that node
+with `--label disk=esetres`). colony has no volumes yet: a pod that moves to
+another node starts with an empty store. Bind targets must be one top-level
+directory (`/data`, not `/var/lib/x`), which `apply` now checks.
+
 ## Feedback, update, install (M18)
 
 ```sh
