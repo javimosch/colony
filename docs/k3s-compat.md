@@ -16,7 +16,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 - **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
 - **Sidecars:** each sidecar becomes its own pod.
 
-## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% at v1.8.0, about 78% now
+## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% at v1.8.0, about 80% now
 
 | Kubernetes feature | colony at v1.5.0 (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
@@ -27,7 +27,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 | Container images | OCI images as spore VMs (`oci`), public or private registries (Bearer or Basic login), up to four volumes, secrets and files; one process per pod | ~70% (25%) |
 | Scheduling | labels (`node_selector`), memory and cpu fit, spreading, `max_per_node`, cordon/drain, taints and tolerations (NoSchedule, NoExecute eviction), pod affinity and anti-affinity by pod name with a topology label, preferred labels, priority ordering; no preemption, no weights, no topologySpreadConstraints skew | ~75% (45%) |
 | CronJob | cron `schedule` (5 fields and macros), `tz`, `concurrency` Forbid/Replace, catch-up of missed runs, `colony cron` to check a schedule, `convert` keeps all three; no Allow (one run at a time), no suspend, no job history limits | ~80% (40%) |
-| CPU / memory limits | memory and cpu requests scheduled against node capacity; memory capped; cpu capped (`cpu.max`) only where the cgroup cpu controller is delegated, not in spore VMs | ~55% (40%) |
+| CPU / memory limits | memory and cpu requests scheduled against node capacity and enforced: by cgroups where delegated, otherwise by the agent (cpu: pause past budget; memory: kill past mem, reason OOMKilled); one value is both request and limit; spore VMs get mem as guest RAM | ~75% (40%) |
 | Ops | events, remote logs, Prometheus `/metrics`, TLS + node join tokens, export/import, namespaces with quotas (pods, memory, CPU) and `NAME.NS.svc.cluster.local` names, namespace-scoped tokens (view/edit); pod names are cluster-wide, fixed roles (no Role objects), a primary with standbys (state copied every 500 ms, promotion by timeout or by hand, epoch fencing; no quorum, unlike k3s with embedded etcd) | ~70% (40%) |
 | Networking (Services, DNS, Ingress) | TCP port on every node (like NodePort); cluster IPs (127.77/16) and pod IPs (127.78/16) served by each node's proxy, names resolve to them, a service port shared across services, `*_SERVICE_HOST/PORT`; HTTP Ingress by host and path (`convert` maps Ingress); live `/colony/services.env`. Loopback-only (host-network pods), no TLS at the ingress, no network policies | ~65% (20%) |
 | StatefulSet | `kind: stateful`: stable names (name-0 ...), ordered start (each waits for the previous to be Running and ready), a volume per replica (data-name-0, pinned to its node), each replica's address in `/colony/services.env`; no per-replica DNS name, no partitioned rollouts, no PersistentVolumes | ~70% (30%) |

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Limits are enforced where cgroups are not delegated: the agent pauses a
+  process tree past its `cpu` budget and kills one past its `mem` (reason
+  `OOMKilled`). A 200m busy loop measured 20% of a core.
 - `colony apply -f app.yaml` / `delete -f app.yaml` (and `-f -` for
   `helm template` output) take Kubernetes YAML directly: ConfigMaps, Secrets
   and workloads in one step, nothing written if a workload is invalid.

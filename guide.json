@@ -44,7 +44,8 @@
     "ingress": "ingress: [\"host/path\", \"*.host/path\", \"/path\"] on an exposed pod; colony agent|node --ingress-port N runs one HTTP listener per node; most specific host, then longest path prefix; 503 no ready backend, 404 no route; plain HTTP; convert maps Ingress",
     "cron": "kind job + schedule: 5-field cron or @hourly/@daily/@weekly/@monthly/@yearly; tz UTC (default), local or a zone name; concurrency Forbid (default, skip while running) or Replace; never runs on apply; missed minutes within 7 days give one catch-up run; colony cron EXPR [--tz] [--count] prints next runs. COLONY_CRON_TICK_MS shortens a cron minute (tests only)",
     "scheduling": "node_selector (all labels), tolerations (key, key=value, key:Effect, key=value:Effect, *; node --taint k=v:NoSchedule|NoExecute, NoExecute evicts), anti_affinity / affinity (pod names; own name spreads replicas), topology (node label key; empty = node), prefer (labels, soft), priority (higher placed first, no preemption), max_per_node, mem and cpu fit",
-    "ha": "COLONY_SERVER may list several servers; CLI and nodes use the first primary. Epochs fence a returning old primary. Promotion is by timeout, not quorum: a split can lose up to 500 ms of writes on the old primary"
+    "ha": "COLONY_SERVER may list several servers; CLI and nodes use the first primary. Epochs fence a returning old primary. Promotion is by timeout, not quorum: a split can lose up to 500 ms of writes on the old primary",
+    "limits": "cpu and mem are enforced: cgroups where delegated, else the agent every 100 ms pauses a tree past its cpu budget and kills one past mem (reason OOMKilled; not for spore VMs)"
   },
   "commands": {
     "apply -f FILE": "declare or update a pod",

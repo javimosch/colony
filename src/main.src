@@ -111,6 +111,7 @@ func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, api
 	if apiport > 0 {
 		go node_api(addr, apiport)
 	}
+	go cpu_throttle()
 	if server_url() == "" {
 		die(90, "no_server", "COLONY_SERVER must be set for a node", "export COLONY_SERVER=http://HOST:7470")
 	}
@@ -829,6 +830,7 @@ func main() {
 		svchost := flag(a, "--svc-host", "127.0.0.1")
 		started := make(map[string]int)
 		started["ingress-port"] = parse_int(flag(a, "--ingress-port", "0"))
+		go cpu_throttle()
 		for {
 			arena {
 				pods := load_pods_in(home() + "/pods")

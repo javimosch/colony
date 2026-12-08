@@ -618,6 +618,20 @@ cap only holds where the cpu cgroup controller is delegated to the node's user
 (often only `memory pids` are): otherwise cell warns and the pod runs
 uncapped, still counted by the scheduler. spore pods get scheduling only.
 
+
+**Limits are enforced, not only scheduled.** The kernel cap (cell's
+`memory.max` / `cpu.max`) applies where the cgroup controllers are
+delegated. Where they aren't (common for rootless hosts), the agent enforces
+them from user space every 100 ms:
+- **CPU:** an instance's process tree earns `cpu` x elapsed time of CPU.
+  Past that budget the tree is paused (SIGSTOP) until it has earned it back,
+  like `cpulimit`. A busy loop with `cpu: 200m` measured 20% of a core.
+- **Memory:** a tree whose resident memory passes `mem` is killed, restarted
+  by its restart policy, and `get` shows `OOMKilled` as the reason. Spore VMs
+  are exempt: `mem` is already their guest RAM.
+
+`tests/limits.sh` checks both.
+
 ## Stateful and daemon pods
 
 `"kind": "stateful"` is colony's StatefulSet:
