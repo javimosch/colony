@@ -117,6 +117,8 @@ func help_json() (r) {
 		"\"uncordon\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"drain\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"events\":{\"args\":[\"[prefix]\"],\"flags\":[],\"auth\":true}," +
+		"\"volumes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
+		"\"volume release\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
 		"\"token\":{\"args\":[\"create|revoke|list\",\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"export\":{\"args\":[],\"flags\":[\"--with-secrets\"],\"auth\":true}," +
 		"\"import\":{\"args\":[],\"flags\":[\"-f <file>\"],\"auth\":true}," +
@@ -290,6 +292,27 @@ func main() {
 			die(80, "needs_server", c+" acts on a cluster: set COLONY_SERVER", "COLONY_SERVER=http://ctl:7470 colony "+c+" "+a[2])
 		}
 		println(api("POST", "/v1/nodes/"+a[2]+"/"+c, ""))
+	} else if c == "volumes" {
+		if remote {
+			println(api("GET", "/v1/volumes", ""))
+		} else {
+			out := "["
+			for i, vn := range list_dir(home() + "/volumes") {
+				if i > 0 {
+					out = out + ","
+				}
+				out = out + "{\"name\":" + json_quote(vn) + ",\"node\":\"local\"}"
+			}
+			println(out + "]")
+		}
+	} else if c == "volume" {
+		if len(a) < 4 || a[2] != "release" || !valid_name(a[3]) {
+			die(80, "invalid_arguments", "volume release NAME", "colony volume release media")
+		}
+		if !remote {
+			die(80, "needs_server", "volume release acts on a cluster (locally, volumes never move)", "COLONY_SERVER=http://ctl:7470 colony volume release "+a[3])
+		}
+		println(api("DELETE", "/v1/volumes/"+a[3], ""))
 	} else if c == "events" {
 		pre := ""
 		if len(a) > 2 && index(a[2], "-") != 0 {

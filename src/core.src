@@ -27,6 +27,7 @@ type Pod struct {
 	kernel string
 	initrd string
 	guest_port int
+	volumes []string
 }
 
 type Inst struct {
@@ -172,7 +173,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd)))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p))))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -208,6 +209,30 @@ func check_pod(raw) (r) {
 		if len(dst) < 2 || index(substr(dst, 1, len(dst)), "/") >= 0 || dst == "/usr" || dst == "/app" && p.image != "" {
 			return "bind target " + dst + " must be one new top-level directory (e.g. /data); cell cannot mount at nested paths like /opt/x or /var/lib/x"
 		}
+	}
+	vseen := make(map[string]int)
+	for _, v := range p.volumes {
+		vp := split(v, ":")
+		if len(vp) < 2 || len(vp) > 3 || !valid_name(vp[0]) || (len(vp) == 3 && vp[2] != "ro" && vp[2] != "rw") {
+			return "volumes entries are NAME:/jail/dir[:ro|rw], NAME is [a-z0-9-]{1,48}"
+		}
+		dst := vp[1]
+		if len(dst) < 2 || index(dst, "/") != 0 || index(substr(dst, 1, len(dst)), "/") >= 0 || dst == "/usr" || dst == "/app" && p.image != "" {
+			return "volume target " + dst + " must be one new top-level directory (e.g. /data)"
+		}
+		if has(vseen, dst) {
+			return "two mounts use " + dst
+		}
+		vseen[dst] = 1
+	}
+	for _, b := range p.binds {
+		bd := split(b, ":")
+		if has(vseen, bd[1]) {
+			return "a bind and a volume both use " + bd[1]
+		}
+	}
+	if len(p.volumes) > 0 && p.runtime == "spore" {
+		return "runtime spore does not support volumes yet"
 	}
 	if p.image != "" {
 		web := index(p.image, "https://") == 0 || index(p.image, "http://") == 0
@@ -336,6 +361,17 @@ func start(p, inst) (r) {
 	}
 	for _, b := range p.binds {
 		c = c + " --bind " + shq(b)
+	}
+	for _, v := range p.volumes {
+		vp := split(v, ":")
+		vd := home() + "/volumes/" + vp[0]
+		mkdir(home() + "/volumes")
+		mkdir(vd)
+		mode := "rw"
+		if len(vp) == 3 {
+			mode = vp[2]
+		}
+		c = c + " --bind " + shq(vd+":"+vp[1]+":"+mode)
 	}
 	port := read_int(runf(inst, "port"))
 	if port > 0 {
@@ -1049,4 +1085,20 @@ func start_spore(p, inst) (r) {
 		return -1
 	}
 	return parse_int(trim(out))
+}
+
+// volumes join the generation only when present, so pods without volumes
+// keep their generation across an upgrade (no surprise rollout)
+func vol_digest(p) (r) {
+	if len(p.volumes) == 0 {
+		return ""
+	}
+	return "|v" + json(p.volumes)
+}
+
+func vol_names(p) (r) {
+	r = []string{}
+	for _, v := range p.volumes {
+		r = append(r, split(v, ":")[0])
+	}
 }

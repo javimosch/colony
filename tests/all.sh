@@ -2,7 +2,7 @@
 # Every suite, 4 at a time; each has its own ports, scratch dir and a 30 s cap.
 cd "$(dirname "$0")" && f=0
 mkdir -p /tmp/colony-tests/out
-S="local lifecycle cluster services images config jobs resources placement maint ready discovery events rlogs metrics security restore selfops spore spore-nginx ex-esetres conformance"
+S="local lifecycle cluster services images config jobs resources placement maint ready discovery events rlogs metrics security restore selfops spore spore-nginx ex-esetres volumes conformance"
 echo $S | tr ' ' '\n' | xargs -P 4 -I{} sh -c 'timeout 30 ./{}.sh > /tmp/colony-tests/out/{}.log 2>&1'
 for t in $S; do
   r=$(tail -1 /tmp/colony-tests/out/$t.log); echo "$t: $r"

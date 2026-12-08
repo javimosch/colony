@@ -28,6 +28,7 @@ breaks a MUST does not ship.
 | M18 | v0.16.0 | feedback + update specs | `feedback`, `update` (verified self-update from GitHub releases) | done |
 | M19 | v0.17.0 | OCI VM pods (spike) | `runtime: spore` + `image: nginx:1.25`: run an OCI image as a spore KVM guest (see sub-roadmap below) | spike done: jobs/workers go, services no-go (docs/spore-spike.md) |
 | M20 | v1.0.0 | 1.0 | conformance gate in CI-style test, k3s re-benchmark on a throwaway VM, docs freeze | done |
+| M21 | v1.2.0 | volumes | node-pinned named volumes for cell pods: bind to the first node, wait for it when down, `volumes` / `volume release`; motivated by the machin-esetres example | done |
 
 ## Sub-roadmap: Docker-style pods and chart conversion (spore)
 

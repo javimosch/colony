@@ -98,10 +98,33 @@ func schedule() (r) {
 			sched_reason(a.inst, "no Ready, schedulable node")
 			continue
 		}
+		// a volume lives on the node it was first placed on: pin there, never move
+		pin := ""
+		pinwhy := ""
+		for _, vn := range vol_names(a.pod) {
+			vh := trim(read_file(sdir() + "/volumes/" + vn))
+			if vh != "" && pin != "" && vh != pin {
+				pinwhy = "volumes of this pod live on different nodes (" + pin + ", " + vh + ")"
+			}
+			if vh != "" && pin == "" {
+				pin = vh
+			}
+		}
+		if pinwhy != "" {
+			sched_reason(a.inst, pinwhy)
+			continue
+		}
+		if pin != "" && !has(load, pin) {
+			sched_reason(a.inst, "waiting for node "+pin+", which holds its volume (not Ready, or cordoned); `colony volume release NAME` to start empty elsewhere")
+			continue
+		}
 		need := mem_bytes(a.pod.mem)
 		best := ""
 		why := ""
 		for _, n := range live {
+			if pin != "" && n.name != pin {
+				continue
+			}
 			if !selector_ok(a.pod.node_selector, n.labels) {
 				if why == "" {
 					why = "no Ready node matches node_selector " + join(a.pod.node_selector, ",")
@@ -127,6 +150,12 @@ func schedule() (r) {
 			continue
 		}
 		sched_reason(a.inst, "")
+		for _, vn := range vol_names(a.pod) {
+			if trim(read_file(sdir()+"/volumes/"+vn)) == "" {
+				write_file(sdir()+"/volumes/"+vn, best)
+				emit_event(sdir(), "Normal", "VolumeBound", vn, "volume lives on "+best+" from now on")
+			}
+		}
 		write_file(sdir()+"/assign/"+a.inst, best)
 		emit_event(sdir(), "Normal", "Scheduled", a.inst, "placed on "+best)
 		podon[a.pod.name+"@"+best] = podon[a.pod.name+"@"+best] + 1
@@ -265,6 +294,26 @@ func handle(req) (r) {
 			}
 			emit_event(sdir(), "Warning", "TokenRevoked", nm, "join token revoked")
 			return ok_json("{\"ok\":true,\"revoked\":" + json_quote(nm) + "}")
+		}
+	}
+	if index(req.path, "/v1/volumes") == 0 {
+		if req.method == "GET" && req.path == "/v1/volumes" {
+			out := "["
+			for i, vn := range list_dir(sdir() + "/volumes") {
+				if i > 0 {
+					out = out + ","
+				}
+				out = out + "{\"name\":" + json_quote(vn) + ",\"node\":" + json_quote(trim(read_file(sdir()+"/volumes/"+vn))) + "}"
+			}
+			return ok_json(out + "]")
+		}
+		vn := param(req.path, "/v1/volumes/")
+		if req.method == "DELETE" && valid_name(vn) {
+			if remove(sdir()+"/volumes/"+vn) != 0 {
+				return jerr("404 Not Found", "no volume "+vn)
+			}
+			emit_event(sdir(), "Warning", "VolumeReleased", vn, "binding dropped; the data stays on the old node, the next placement starts empty")
+			return ok_json("{\"ok\":true,\"released\":" + json_quote(vn) + "}")
 		}
 	}
 	if req.method == "GET" && req.path == "/v1/pods" {
@@ -448,6 +497,7 @@ func run_server(host, port, cert, key) {
 	mkdir(sdir() + "/nodes")
 	mkdir(sdir() + "/assign")
 	mkdir(sdir() + "/reason")
+	mkdir(sdir() + "/volumes")
 	mkdir(sdir() + "/cordon")
 	mkdir(sdir() + "/lost")
 	mkdir(sdir() + "/tokens")

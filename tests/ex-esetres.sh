@@ -1,6 +1,6 @@
 #!/bin/sh
 # machin-esetres (S3-like object store) as a colony service: host binary bound
-# read-only, data bound read-write, readiness on /healthz, a bucket round trip
+# read-only, data in the volume s3data, readiness on /healthz, a bucket round trip
 # through the service port, data kept across an instance restart, and an
 # aws-cli SigV4 round trip when aws is installed. Skips (PASS) without the
 # binary (ESETRES_BIN, default ~/ai/machin-esetres/machin-esetres).
@@ -12,10 +12,10 @@ mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXX
 export COLONY_PORT_BASE=$(( 30000 + $$ % 3000 * 4 )); SP=$(( 50000 + $$ % 5000 ))
 trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "$T/" 2>/dev/null' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
-mkdir -p $T/bin $T/data && cp "$E" $T/bin/esetres
-TOK=$($T/bin/esetres -d $T/data bucket create media | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+mkdir -p $T/bin $T/volumes/s3data && cp "$E" $T/bin/esetres
+TOK=$($T/bin/esetres -d $T/volumes/s3data bucket create media | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
 [ -n "$TOK" ] && ok "bucket created on the host" || ko "bucket create"
-printf '{"name":"s3","cmd":["sh","-c","exec /esetres/esetres -d /data serve --port $PORT"],"binds":["%s/bin:/esetres:ro","%s/data:/data:rw"],"net":"host","expose":%s,"replicas":1,"probe_every_ms":300,"ready":["sh","-c","curl -sf -m 1 http://127.0.0.1:$PORT/healthz"]}' $T $T $SP > $T/s3.json
+printf '{"name":"s3","cmd":["sh","-c","exec /esetres/esetres -d /data serve --port $PORT"],"binds":["%s/bin:/esetres:ro"],"volumes":["s3data:/data"],"net":"host","expose":%s,"replicas":1,"probe_every_ms":300,"ready":["sh","-c","curl -sf -m 1 http://127.0.0.1:$PORT/healthz"]}' $T $SP > $T/s3.json
 $C apply -f $T/s3.json >/dev/null || ko "apply"
 $C agent --interval 200 2>$T/agent.err & AG=$!
 i=0; until $C get | grep -q '"ready":true' || [ $i -gt 50 ]; do sleep 0.2; i=$((i+1)); done

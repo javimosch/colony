@@ -2,7 +2,7 @@
   "colony": "a lightweight orchestrator whose pods are cell jails",
   "one_liner": "Declare pods as JSON; colony keeps their instances running as cell jails on one machine or across a few nodes.",
   "model": {
-    "pod": "a JSON spec: name, cmd[], replicas, restart, net, mem, probe[], expose, binds[], image, env[], secrets[]",
+    "pod": "a JSON spec: name, cmd[], replicas, restart, net, mem, probe[], expose, binds[], volumes[], image, env[], secrets[]",
     "instance": "one replica of a pod, named <pod>-<i>, running as a detached cell jail on one node",
     "local mode": "no server: desired state is $COLONY_HOME/pods, `colony agent` reconciles it",
     "cluster mode": "`colony server` holds desired state and places instances; `colony node` runs them; the CLI talks to the server when COLONY_SERVER is set",
@@ -30,7 +30,8 @@
     "discovery": "pods get COLONY_SVC_<NAME>=host:port for services known at start (no DNS; refreshed only on restart)",
     "metrics": "GET /metrics on the server, Prometheus text, bearer token required",
     "runtime": "cell (default, a 4 ms jail on the host kernel) or spore (a KVM guest with its own kernel; jobs, workers, and since 1.1 services via expose + guest_port through a reverse relay; ~4 s boot)",
-    "stability": "1.x keeps the CLI, pod spec fields, /v1 HTTP API, /_health, /metrics and exit codes; new releases add, they do not rename or remove"
+    "stability": "1.x keeps the CLI, pod spec fields, /v1 HTTP API, /_health, /metrics and exit codes; new releases add, they do not rename or remove",
+    "volume": "volumes: [\"NAME:/dir[:ro]\"] mounts $COLONY_HOME/volumes/NAME on the node; in a cluster the volume binds to the node it is first placed on, the pod only ever runs there, and waits (reason shown in get) while that node is down; colony never deletes volume data"
   },
   "commands": {
     "apply -f FILE": "declare or update a pod",
@@ -52,7 +53,8 @@
     "token create|revoke NODE | token list": "per-node join tokens: valid only for that node's heartbeat",
     "export [--with-secrets] | import -f FILE": "back up / restore the server's desired state; import validates everything before writing",
     "feedback MESSAGE [-kind bug|idea|praise|note] [-context TEXT]": "send feedback to the relay; never fails",
-    "update [--check] [--force] | install [--prefix] | uninstall [--prefix]": "self-update from GitHub releases (exit 5 = update available with --check); install copies the binary to ~/.local/bin"
+    "update [--check] [--force] | install [--prefix] | uninstall [--prefix]": "self-update from GitHub releases (exit 5 = update available with --check); install copies the binary to ~/.local/bin",
+    "volumes | volume release NAME": "list volume→node bindings; release drops one so the next placement starts empty on any node (the old data stays on the old node)"
   },
   "examples": [
     {
@@ -78,6 +80,10 @@
     {
       "goal": "run nginx in two KVM guests behind one port",
       "do": "colony apply -f examples/nginx-spore.json  # build the initrd with guest/nginx-root.sh + guest/mkguest.sh"
+    },
+    {
+      "goal": "keep a database's data across restarts",
+      "do": "{\"name\":\"db\",\"cmd\":[\"./db\",\"--data\",\"/data\"],\"volumes\":[\"dbdata:/data\"]}"
     }
   ],
   "gotchas": [
@@ -91,7 +97,9 @@
     "daemon status exits 3 when the server is not running (cli-daemon-spec), not an error range",
     "mem is both the cgroup cap and the scheduling request; pods without mem request nothing and can overcommit a node",
     "remote logs need the server to reach each node at --addr:--api-port (default 7471)",
-    "with a private CA, set SSL_CERT_FILE=ca.pem on every client and node; an untrusted certificate is exit 100"
+    "with a private CA, set SSL_CERT_FILE=ca.pem on every client and node; an untrusted certificate is exit 100",
+    "bind and volume targets must be one top-level directory (/data, not /var/lib/x): cell cannot mount nested paths",
+    "a volume pins its pod to one node: if that node is gone for good, copy the data by hand or `colony volume release NAME`"
   ],
   "see_also": [
     "https://javimosch.github.io/colony/",

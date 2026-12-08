@@ -71,6 +71,23 @@ unconfined. `secrets`, `binds` and `image` are still refused for spore pods.
 Native inbound forwarding in spore (sub-roadmap S4) would replace the relay.
 Findings: [docs/spore-spike.md](docs/spore-spike.md).
 
+## Volumes
+
+```json
+{"name":"db","cmd":["./db","--data","/data"],"volumes":["dbdata:/data"]}
+```
+
+A volume is a directory on the node, `$COLONY_HOME/volumes/NAME`, mounted at a
+top-level path in the jail (`:ro` for read-only). In a cluster the volume binds
+to the node where it is first placed. From then on the pod runs only on that
+node. If the node goes down the instance waits, with the reason shown in
+`colony get`, rather than starting empty somewhere else. It comes back with its
+data when the node returns (`tests/volumes.sh`). `colony volumes` lists the
+bindings. `colony volume release NAME` drops one, and the next placement then
+starts empty on any node. colony never deletes volume data. Not done: volume
+replication or moving data between nodes, sizes or quotas, and volumes for
+spore pods.
+
 ## Example: machin-esetres (S3-compatible object store)
 
 [machin-esetres](https://github.com/javimosch/machin-esetres) as a colony
@@ -87,11 +104,9 @@ colony apply -f examples/esetres.json
 aws --endpoint-url http://NODE:9000 s3 cp file.pdf s3://media/file.pdf
 ```
 
-The data is a host directory, so the pod must stay on the node that holds it.
-The example pins it with `node_selector: ["disk=esetres"]` (start that node
-with `--label disk=esetres`). colony has no volumes yet: a pod that moves to
-another node starts with an empty store. Bind targets must be one top-level
-directory (`/data`, not `/var/lib/x`), which `apply` now checks.
+The objects live in the volume `s3data` (below), so the store stays on one node
+and survives restarts. Create the bucket in the volume directory on that node
+(`$COLONY_HOME/volumes/s3data`).
 
 ## Feedback, update, install (M18)
 

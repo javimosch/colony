@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Volumes: `volumes: ["NAME:/dir[:ro]"]` mounts `$COLONY_HOME/volumes/NAME`.
+  In a cluster a volume binds to its first node; the pod is pinned there and
+  waits while that node is down instead of starting empty elsewhere.
+  `colony volumes`, `colony volume release NAME`, `VolumeBound` and
+  `VolumeReleased` events. Pods without volumes keep their generation (no
+  rollout on upgrade).
+
 - Example: machin-esetres as a colony service (`examples/esetres.json`,
   `tests/ex-esetres.sh`: REST + aws-cli SigV4 through the service port, data
   kept across restarts).
