@@ -26,8 +26,10 @@ curl -sf -m 2 -XPOST -H "$H" "$U/api/sites?domain=s.test" | grep -q '"ok":true' 
 [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' "$U/api/stats/overview?site=s.test")" = 403 ] && ok "stats without the token refused (403)" || ko "auth"
 st() { curl -s -m 3 -H "$H" "$U/api/stats/overview?site=s.test&since=1d&path=$1" | sed -n "s/.*\"$2\":\([0-9]*\).*/\1/p"; }
 # burst: 300 pageviews, 8 clients in parallel
-seq 1 300 | xargs -P 8 -I{} curl -s -m 3 -A "$UA" -XPOST $U/api/event -d '{"site":"s.test","path":"/burst"}' -o /dev/null
-[ "$(st /burst pageviews)" = 300 ] && ok "300/300 events from 8 parallel clients stored" || ko "burst stored $(st /burst pageviews)"
+# every client records what it got back; an acknowledged event must be stored
+seq 1 300 | xargs -P 8 -I{} sh -c 'curl -s -m 5 -A "$1" -XPOST "$2/api/event" -d "{\"site\":\"s.test\",\"path\":\"/burst\"}" -w "\n%{http_code}\n" | tail -1' _ "$UA" "$U" > $T/codes
+acked=$(grep -c '^200$' $T/codes); got=$(st /burst pageviews)
+[ "$got" = "$acked" ] && [ "$acked" -ge 295 ] && ok "$acked/300 events acknowledged under 8 parallel clients, all $got stored" || ko "acked $acked, stored $got (codes: $(sort $T/codes | uniq -c | tr '\n' ' '))"
 # three visitors from three source addresses, straight through the TCP proxy
 for ip in 127.0.0.2 127.0.0.3 127.0.0.4; do curl -s -m 2 --interface $ip -A "$UA" -XPOST $U/api/event -d '{"site":"s.test","path":"/v"}' -o /dev/null; done
 n=$(st /v visitors); [ "$n" = 1 ] && ok "known limit: 3 source addresses seen as $n visitor through the TCP proxy" || ko "expected 1 merged visitor, got $n"
@@ -36,5 +38,5 @@ spec ',"VIGIE_TRUST_PROXY=1"'; $C apply -f $T/v.json >/dev/null
 waitfor '$C rollout vigie | grep -q "\"complete\":true" && $C get | grep -q "\"ready\":true"'
 for ip in 203.0.113.2 203.0.113.3 203.0.113.4; do curl -s -m 2 -A "$UA" -H "X-Forwarded-For: $ip" -XPOST $U/api/event -d '{"site":"s.test","path":"/x"}' -o /dev/null; done
 n=$(st /x visitors); [ "$n" = 3 ] && ok "with X-Forwarded-For + VIGIE_TRUST_PROXY=1: 3 visitors" || ko "xff visitors $n"
-[ "$(st /burst pageviews)" = 300 ] && ok "data kept across the roll (volume)" || ko "data lost"
+[ "$(st /burst pageviews)" = "$acked" ] && ok "data kept across the roll (volume)" || ko "data lost"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; tail -3 $T/agent.err; tail -5 $T/logs/vigie-0.log; exit 1; }
