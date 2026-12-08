@@ -1,0 +1,56 @@
+#!/bin/sh
+# Real kubectl against colony over https (skipped when kubectl is not on
+# PATH): apply a ConfigMap + Deployment, get, label, scale, edit
+# (non-interactive editor), patch, apply again (three-way), replace, delete.
+set -u
+command -v kubectl >/dev/null || { echo "skip: no kubectl"; echo PASS; exit 0; }
+C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
+mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER
+PIDS=""
+trap 'kill $PIDS 2>/dev/null' EXIT
+fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
+waitfor() { i=0; while [ $i -lt 75 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
+PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=kc-$$
+openssl req -x509 -newkey rsa:2048 -nodes -keyout $T/k.pem -out $T/c.pem -days 1 -subj /CN=localhost -addext "subjectAltName=IP:127.0.0.1" >/dev/null 2>&1
+COLONY_HOME=$T/s $C serve --port $PORT --tls-cert $T/c.pem --tls-key $T/k.pem 2>/dev/null & PIDS="$PIDS $!"
+export COLONY_SERVER=https://127.0.0.1:$PORT SSL_CERT_FILE=$T/c.pem
+waitfor "curl -s -m 1 --cacert $T/c.pem $COLONY_SERVER/_health >/dev/null"
+COLONY_HOME=$T/n1 $C node --name n1 --interval 100 2>/dev/null & PIDS="$PIDS $!"
+waitfor '$C nodes | grep -q Ready'
+$C kubeconfig --ca $T/c.pem > $T/kc 2>/dev/null; export KUBECONFIG=$T/kc
+n() { $C get | grep -o '"pod":"web"' | wc -l; }
+cat > $T/app.yaml <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: cfg}
+data: {LEVEL: debug}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web}
+spec:
+  replicas: 2
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      containers:
+      - name: web
+        image: x
+        command: ["sh", "-c", "echo level=$LEVEL; exec sleep 60"]
+        env:
+        - {name: LEVEL, valueFrom: {configMapKeyRef: {name: cfg, key: LEVEL}}}
+EOF
+o=$(kubectl apply -f $T/app.yaml 2>&1); echo "$o" | grep -q "deployment.apps/web created" && echo "$o" | grep -q "configmap/cfg created" && ok "kubectl apply -f: created" || ko "apply: $o"
+waitfor '[ "$(n)" -eq 2 ]' && waitfor 'grep -q level=debug $T/n1/logs/web-0.log 2>/dev/null' && ok "2 replicas run with the ConfigMap value" || ko "run: $($C get)"
+kubectl get deploy web 2>&1 | grep -q "^web" && kubectl get cm cfg 2>&1 | grep -q "^cfg" && ok "kubectl get deploy / cm" || ko "get: $(kubectl get deploy web 2>&1)"
+kubectl label deploy web tier=front >/dev/null 2>&1 && [ "$(kubectl get deploy web -o jsonpath='{.metadata.labels.tier}')" = front ] && ok "kubectl label" || ko "label: $(kubectl label deploy web tier=front 2>&1)"
+kubectl scale deploy web --replicas=3 >/dev/null 2>&1 && waitfor '[ "$(n)" -eq 3 ]' && ok "kubectl scale --replicas=3" || ko "scale: $(kubectl scale deploy web --replicas=3 2>&1) n=$(n)"
+KUBE_EDITOR="sed -i s/replicas:\ 3/replicas:\ 1/" kubectl edit deploy web >/dev/null 2>&1 && waitfor '[ "$(n)" -eq 1 ]' && ok "kubectl edit (replicas 3 -> 1)" || ko "edit: $(KUBE_EDITOR='sed -i s/replicas:\ 3/replicas:\ 1/' kubectl edit deploy web 2>&1) n=$(n)"
+kubectl patch deploy web --type=json -p '[{"op":"replace","path":"/spec/replicas","value":2}]' >/dev/null 2>&1 && waitfor '[ "$(n)" -eq 2 ]' && ok "kubectl patch --type=json" || ko "patch json: $(kubectl patch deploy web --type=json -p '[{"op":"replace","path":"/spec/replicas","value":2}]' 2>&1)"
+sed -i 's/replicas: 2/replicas: 1/' $T/app.yaml
+o=$(kubectl apply -f $T/app.yaml 2>&1); echo "$o" | grep -q "deployment.apps/web configured" && waitfor '[ "$(n)" -eq 1 ]' && ok "kubectl apply again: configured, 1 replica" || ko "reapply: $o n=$(n)"
+o=$(kubectl apply --server-side --force-conflicts -f $T/app.yaml 2>&1); echo "$o" | grep -q "serverside-applied" && ok "kubectl apply --server-side" || ko "ssa: $o"
+kubectl get deploy web -o yaml > $T/web.yaml 2>/dev/null && sed -i 's/replicas: 1/replicas: 2/' $T/web.yaml && kubectl replace -f $T/web.yaml >/dev/null 2>&1 && waitfor '[ "$(n)" -eq 2 ]' && ok "kubectl get -o yaml | replace" || ko "replace: $(kubectl replace -f $T/web.yaml 2>&1)"
+o=$(kubectl delete -f $T/app.yaml 2>&1); echo "$o" | grep -q 'deployment.apps "web" deleted' && waitfor '[ "$(n)" -eq 0 ]' && ok "kubectl delete -f: pods gone" || ko "delete: $o"
+[ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

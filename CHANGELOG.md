@@ -4,6 +4,8 @@
 
 - kubectl `edit`, `label`, `scale` and `patch`: strategic merge, JSON
   merge and JSON patch on stored objects, and the `/scale` subresource.
+  A minimal OpenAPI v3 lets kubectl validate on the server. The whole
+  workflow is checked with kubectl v1.37.3 (tests/kubectl.sh).
 - kubectl writes: `create`, `apply` (client-side and `--server-side`),
   `replace` and `delete` for Deployments, StatefulSets, DaemonSets, Jobs,
   CronJobs, ConfigMaps and Secrets. `apply -f` and `convert -f` also take

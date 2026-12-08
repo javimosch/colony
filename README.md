@@ -182,6 +182,13 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
 - In strategic merge, lists of objects are merged by `name` (or
   `containerPort`, `mountPath`), and `$patch: delete` removes an item.
 - Pods themselves are read-only. There is no `watch`.
+- Checked with kubectl v1.37.3 (`tests/kubectl.sh`, which skips when
+  kubectl is missing): `apply -f`, re-`apply`, `apply --server-side`, `get`,
+  `label`, `scale`, `edit`, `patch --type=json`, `get -o yaml | replace`
+  and `delete -f`.
+- colony serves a minimal OpenAPI v3. It declares server-side field
+  validation, so kubectl validates nothing client-side; colony's own
+  checks do that job.
 
 ## From Kubernetes YAML
 

@@ -210,6 +210,18 @@ func kube_handle(req, scoped) (r) {
 	if pth == "/version" {
 		return ok_json("{\"major\":\"1\",\"minor\":\"30\",\"gitVersion\":\"v1.30.0-colony\",\"platform\":\"linux/amd64\"}")
 	}
+	if pth == "/openapi/v3" {
+		return ok_json("{\"paths\":{\"api/v1\":{\"serverRelativeURL\":\"/openapi/v3/api/v1?hash=c1\"},\"apis/apps/v1\":{\"serverRelativeURL\":\"/openapi/v3/apis/apps/v1?hash=c1\"},\"apis/batch/v1\":{\"serverRelativeURL\":\"/openapi/v3/apis/batch/v1?hash=c1\"}}}")
+	}
+	if pth == "/openapi/v3/api/v1" {
+		return ok_json(kube_openapi("", "/api/v1", []string{"configmaps", "secrets"}))
+	}
+	if pth == "/openapi/v3/apis/apps/v1" {
+		return ok_json(kube_openapi("apps", "/apis/apps/v1", []string{"deployments", "statefulsets", "daemonsets"}))
+	}
+	if pth == "/openapi/v3/apis/batch/v1" {
+		return ok_json(kube_openapi("batch", "/apis/batch/v1", []string{"jobs", "cronjobs"}))
+	}
 	if pth == "/api" {
 		return ok_json("{\"kind\":\"APIVersions\",\"versions\":[\"v1\"],\"serverAddressByClientCIDRs\":[{\"clientCIDR\":\"0.0.0.0/0\",\"serverAddress\":\"\"}]}")
 	}
@@ -761,4 +773,19 @@ func kube_write_route(req, scoped, pth) (r) {
 		return kube_objects(group, parts[0], "", req, scoped, "x/x/"+parts[0])
 	}
 	return response("", "", "")
+}
+
+// a minimal OpenAPI v3 document: just enough for kubectl to see that the
+// server validates fields itself (fieldValidation on PATCH), so it sends
+// manifests without a client-side schema check
+func kube_openapi(group, base, resources) (r) {
+	paths := []string{}
+	for _, res := range resources {
+		gvk := "{\"group\":\"" + group + "\",\"version\":\"v1\",\"kind\":\"" + kube_kind(group, res) + "\"}"
+		prm := "[{\"name\":\"fieldValidation\",\"in\":\"query\",\"schema\":{\"type\":\"string\"}},{\"name\":\"fieldManager\",\"in\":\"query\",\"schema\":{\"type\":\"string\"}}]"
+		op := "{\"x-kubernetes-group-version-kind\":" + gvk + ",\"parameters\":" + prm + ",\"responses\":{\"200\":{\"description\":\"OK\"}}}"
+		paths = append(paths, "\""+base+"/namespaces/{namespace}/"+res+"/{name}\":{\"patch\":"+op+",\"put\":"+op+"}")
+		paths = append(paths, "\""+base+"/namespaces/{namespace}/"+res+"\":{\"post\":"+op+"}")
+	}
+	return "{\"openapi\":\"3.0.0\",\"info\":{\"title\":\"colony\",\"version\":\"v1.30.0-colony\"},\"paths\":{" + join(paths, ",") + "}}"
 }
