@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.2.1 (2026-12-08)
 
 - Example: grange as a colony service with a crash test (`examples/grange.json`,
   `tests/ex-grange.sh`): SIGKILL during writes, restart by colony, no
