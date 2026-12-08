@@ -1,0 +1,1 @@
+{"name":"poche","cmd":["sh","-c","exec /poche/poche serve $PORT"],"binds":["/srv/poche/bin:/poche:ro"],"volumes":["pdata:/data"],"env":["POCHE_DB=/data/poche.data","POCHE_TELEMETRY=0"],"net":"host","expose":7700,"mem":"256M","ready":["sh","-c","curl -sf -m 1 http://127.0.0.1:$PORT/health"]}

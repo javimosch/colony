@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Example: poche as a colony service (`examples/poche.json`,
+  `tests/ex-poche.sh`): five long-poll watchers held through the service
+  proxy, woken by one write; a SIGKILLed backend ends held client
+  connections at once.
+
 - Example: vigie as a colony service (`examples/vigie.json`,
   `tests/ex-vigie.sh`): secret, volume, 300-event parallel burst. Documents a
   limit it measured: behind colony's TCP service proxy every client is

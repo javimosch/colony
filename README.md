@@ -158,6 +158,23 @@ that sets `X-Forwarded-For`, and the app must trust it. For vigie that means
 count as three. Without a front proxy, leave `VIGIE_TRUST_PROXY` unset, or any
 client can forge its address.
 
+## Example: poche (headless CMS), long-poll through the proxy
+
+[poche](https://github.com/javimosch/poche) as a colony service
+([examples/poche.json](examples/poche.json)). poche embeds the grange engine,
+so it is one pod with its data in a volume. Set it up with poche's own CLI
+against the volume directory (`POCHE_DB=$COLONY_HOME/volumes/pdata/poche.data
+poche init`, then schemas, roles and users) before the first start.
+`tests/ex-poche.sh` checks REST with a role token and long-poll `/watch`
+through the service proxy: five watchers held at once all wake about 12 ms
+after one write. If poche is killed with SIGKILL, a held watcher ends at once
+(empty reply), so a client never hangs on a dead backend.
+
+On a normal stop (SIGTERM), poche finishes held watches before it exits. colony
+sends SIGKILL 5 s after SIGTERM, so a rolling update cuts long polls after at
+most 5 s. Clients must reconnect with their last `seq`, which `/watch` is built
+for.
+
 ## Feedback, update, install (M18)
 
 ```sh
