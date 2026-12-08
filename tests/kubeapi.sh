@@ -32,9 +32,23 @@ waitfor '[ "$(k /api/v1/namespaces/team-a/pods | j "d[\"items\"][0][\"status\"][
 [ "$(curl -s -o /dev/null -w '%{http_code}' $COLONY_SERVER/api/v1/pods)" = 401 ] && ok "no token: 401" || ko "401"
 V=$($C access create ta --namespace team-a --role view | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
 [ "$(k /api/v1/pods $V | j '",".join(p["metadata"]["namespace"] for p in d["items"])')" = team-a ] && [ "$(k /api/v1/namespaces/default/pods $V | j 'd["code"]')" = 403 ] && [ "$(k /api/v1/nodes $V | j 'd["code"]')" = 403 ] && ok "a scoped token sees only team-a pods; other namespaces and nodes are 403" || ko "scoped"
-$C kubeconfig > $T/kc; grep -q "server: $COLONY_SERVER" $T/kc && grep -q "token: $COLONY_TOKEN" $T/kc && ok "colony kubeconfig" || ko "kubeconfig: $(cat $T/kc)"
+$C kubeconfig > $T/kc 2>/dev/null; grep -q "server: $COLONY_SERVER" $T/kc && grep -q "token: $COLONY_TOKEN" $T/kc && ok "colony kubeconfig" || ko "kubeconfig: $(cat $T/kc)"
+# kubectl sends its token only over https: a second, TLS server on the same state
+TP=$((PORT+5))
+openssl req -x509 -newkey rsa:2048 -nodes -keyout $T/k.pem -out $T/c.pem -days 1 -subj /CN=localhost -addext "subjectAltName=IP:127.0.0.1" >/dev/null 2>&1
+COLONY_HOME=$T/s $C serve --port $TP --tls-cert $T/c.pem --tls-key $T/k.pem 2>/dev/null & PIDS="$PIDS $!"
+waitfor "curl -s -m 1 --cacert $T/c.pem https://127.0.0.1:$TP/_health >/dev/null"
+COLONY_SERVER=https://127.0.0.1:$TP $C kubeconfig --ca $T/c.pem > $T/kcs 2>/dev/null
+grep -q "certificate-authority-data: $(base64 -w0 $T/c.pem)" $T/kcs && ok "kubeconfig --ca embeds the CA" || ko "ca: $(cat $T/kcs)"
+$C kubeconfig 2>&1 >/dev/null | grep -q "will not send the token over http" && ok "an http server gets a warning" || ko "http warning"
 if command -v kubectl >/dev/null; then
-  KUBECONFIG=$T/kc kubectl get pods -A 2>&1 | grep -q "web-0.*Running" && KUBECONFIG=$T/kc kubectl get nodes 2>&1 | grep -q "n1.*Ready" && ok "kubectl get pods -A / get nodes" || ko "kubectl: $(KUBECONFIG=$T/kc kubectl get pods -A 2>&1 | head -3)"
+  export KUBECONFIG=$T/kcs
+  o=$(kubectl get pods -A 2>&1); echo "$o" | grep -q "default .*web-0 .*1/1 .*Running" && echo "$o" | grep -q "team-a .*job-0 .*0/1 .*Error" && ok "kubectl get pods -A" || ko "kubectl pods: $o"
+  o=$(kubectl get nodes 2>&1); echo "$o" | grep -q "^n1 .*Ready" && ok "kubectl get nodes" || ko "kubectl nodes: $o"
+  o=$(kubectl get pod web-1 -o jsonpath='{.spec.nodeName}' 2>&1); [ "$o" = n1 ] && ok "kubectl get pod web-1 -o jsonpath" || ko "jsonpath: $o"
+  kubectl get ns 2>&1 | grep -q "team-a .*Active" && ok "kubectl get ns" || ko "ns: $(kubectl get ns 2>&1)"
+  kubectl delete pod web-0 >/dev/null 2>&1; [ $? -ne 0 ] && $C get | grep -q '"name":"web-0"' && ok "kubectl delete is refused" || ko "kubectl delete"
+  unset KUBECONFIG
 fi
 $C delete web >/dev/null; $C delete job >/dev/null
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

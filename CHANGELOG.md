@@ -3,7 +3,8 @@
 ## Unreleased
 
 - A read-only Kubernetes API (core v1 pods, nodes, namespaces) and
-  `colony kubeconfig`, for `kubectl get`. Scoped tokens are honoured.
+  `colony kubeconfig [--ca PEM]`, for `kubectl get` (server-side Tables,
+  checked with kubectl v1.37.3 over https). Scoped tokens are honoured.
 - Disaster recovery for volumes: `volume snapshot-copy --to NODE` and
   `volume restore --from S --node NODE` (rebinds, holds the pods until the
   restore is done; a returning old holder drops its stale copy).

@@ -156,9 +156,15 @@ colony node --ingress-port 8080 --ingress-tls-port 8443 --ingress-cert c.pem --i
 ## kubectl (read-only)
 
 ```sh
-colony kubeconfig > ~/.kube/colony
+colony serve --tls-cert server.crt --tls-key server.key
+COLONY_SERVER=https://ctl:7470 colony kubeconfig --ca server.crt > ~/.kube/colony
 KUBECONFIG=~/.kube/colony kubectl get pods -A
 ```
+
+- Serve over https: kubectl sends no token over plain http, so it gets 401.
+- Checked with kubectl v1.37.3: `get pods -A`, `get nodes`, `get ns`,
+  `get pod NAME -o jsonpath=...`. The server answers kubectl's Table
+  requests, so the columns match k3s (READY, STATUS, RESTARTS, AGE).
 
 - The server answers the core `v1` Kubernetes API for pods, nodes and
   namespaces: `get`, `list` and `get NAME`.

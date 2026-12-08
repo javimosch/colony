@@ -237,7 +237,7 @@ func help_json() (r) {
 		"\"promote\":{\"args\":[\"url\"],\"flags\":[],\"auth\":true}," +
 		"\"ha\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"agent|node --ingress-tls-port\":{\"args\":[],\"flags\":[\"--ingress-tls-port <n>\",\"--ingress-cert <pem>\",\"--ingress-key <pem>\"],\"auth\":false}," +
-		"\"kubeconfig\":{\"args\":[],\"flags\":[],\"auth\":true}," +
+		"\"kubeconfig\":{\"args\":[],\"flags\":[\"--ca <pem>\"],\"auth\":true}," +
 		"\"quota delete\":{\"args\":[\"namespace\"],\"flags\":[],\"auth\":true}," +
 		"\"volume delete\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
 		"\"volume snapshot\":{\"args\":[\"name\"],\"flags\":[\"--name <snap>\"],\"auth\":true}," +
@@ -405,7 +405,19 @@ func main() {
 			die(80, "needs_server", "kubeconfig needs COLONY_SERVER and COLONY_TOKEN", "COLONY_SERVER=http://ctl:7470 COLONY_TOKEN=... colony kubeconfig > ~/.kube/colony && KUBECONFIG=~/.kube/colony kubectl get pods")
 		}
 		su := server_list()[0]
-		println("apiVersion: v1\nkind: Config\nclusters:\n- name: colony\n  cluster:\n    server: " + su + "\ncontexts:\n- name: colony\n  context:\n    cluster: colony\n    user: colony\ncurrent-context: colony\nusers:\n- name: colony\n  user:\n    token: " + env("COLONY_TOKEN"))
+		ca := flag(a, "--ca", "")
+		cl := ""
+		if ca != "" {
+			if file_size(ca) <= 0 {
+				die(82, "missing_value", "--ca: cannot read "+ca, "colony kubeconfig --ca server.crt")
+			}
+			cl = "\n    certificate-authority-data: " + base64_encode(read_file(ca))
+		}
+		if index(su, "https://") != 0 {
+			// kubectl sends no bearer token over plain http
+			eprintln("{\"warning\":\"kubectl will not send the token over http: serve with --tls-cert/--tls-key and use an https:// COLONY_SERVER\"}")
+		}
+		println("apiVersion: v1\nkind: Config\nclusters:\n- name: colony\n  cluster:\n    server: " + su + cl + "\ncontexts:\n- name: colony\n  context:\n    cluster: colony\n    user: colony\ncurrent-context: colony\nusers:\n- name: colony\n  user:\n    token: " + env("COLONY_TOKEN"))
 		exit(0)
 	} else if c == "access" {
 		if !remote {
