@@ -34,6 +34,13 @@ waitfor 'st cli-0 | grep -q Succeeded' && [ "$(cat $T/l/logs/cli-0.log | tr -d '
 printf '{"name":"x","cmd":["x"],"port":80}' > $T/x.json; $C apply -f $T/x.json >/dev/null 2>&1; [ $? = 85 ] && ok "port without expose refused" || ko "port check"
 for p in alpha beta cli; do $C delete $p >/dev/null 2>&1; done; sleep 0.6
 kill $AG; AG=""
+# a port something else holds is skipped
+PB=$(( 46000 + $$ % 3000 )); python3 -m http.server --bind 127.0.0.1 $PB >/dev/null 2>&1 & HS=$!; sleep 0.4
+printf '{"name":"pb","expose":%s,"net":"host","cmd":["sleep","30"]}' $((B+7)) > $T/pb.json
+COLONY_PORT_BASE=$PB $C apply -f $T/pb.json >/dev/null; COLONY_PORT_BASE=$PB $C agent --once >/dev/null 2>&1
+[ "$(cat $T/l/run/pb-0.port)" = $((PB+1)) ] && ok "a port held by another process is skipped ($PB busy -> $((PB+1)))" || ko "busy port: $(cat $T/l/run/pb-0.port)"
+kill $HS; $C delete pb >/dev/null
+$C agent --once >/dev/null 2>&1
 # cluster: IPs come from the server; both nodes hold the same hosts lines
 PORT=$(( B + 10 )); export COLONY_TOKEN=c-$$ COLONY_SERVER=http://127.0.0.1:$PORT
 COLONY_HOME=$T/s $C serve --port $PORT 2>/dev/null & PIDS="$PIDS $!"; sleep 0.3

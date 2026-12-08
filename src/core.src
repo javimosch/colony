@@ -593,10 +593,20 @@ func free_port() (r) {
 	if p <= 0 {
 		p = 31000
 	}
-	for has(used, p) {
+	// skip ports colony gave out and ports something else already holds
+	for has(used, p) || !port_free(p) {
 		p = p + 1
 	}
 	return p
+}
+
+func port_free(p) (r) {
+	s := listen_on("0.0.0.0", p)
+	if s < 0 {
+		return false
+	}
+	close(s)
+	return true
 }
 
 // run the liveness probe when due; true when the failure threshold is reached.
