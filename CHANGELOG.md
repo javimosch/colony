@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Private registries: `colony registry set|delete|list`; logins used for
+  Bearer token requests or Basic auth, kept in the secret store, shipped only
+  to the nodes that need them.
+- Up to four volumes per `oci` pod, each its own ext4 disk (needs spore with
+  several `--disk`).
+- Tests: two more fixed sleeps replaced by waits on state.
+
 ## v1.5.0 (2026-12-08) — storage for OCI pods: disk volume, secrets, files, clean stop
 
 - Storage for `oci` pods: one volume as an ext4 disk (`volume_mib`), secrets

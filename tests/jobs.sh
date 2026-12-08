@@ -16,7 +16,8 @@ st ok-0 | grep -q '"state":"Succeeded"' && st ok-1 | grep -q '"state":"Succeeded
 st ok-0 | grep -q '"runs":1' && ok "a succeeded job is not rerun" || ko "rerun: $(st ok-0)"
 st bad-0 | grep -q '"state":"Failed"' && st bad-0 | grep -q '"exit_code":3' && st bad-0 | grep -q '"runs":3' && ok "failing job: 1 + 2 retries, then Failed with exit_code 3" || ko "failed job: $(st bad-0)"
 n=$(grep -c . $T/logs/tick-0.log); [ "$n" -ge 2 ] && ok "every_s repeats a job ($n runs)" || ko "every_s ($n)"
-printf '{"name":"ok","kind":"job","cmd":["sh","-c","echo v2"],"replicas":2}' > $T/a.json; $C apply -f $T/a.json >/dev/null; sleep 0.8
+printf '{"name":"ok","kind":"job","cmd":["sh","-c","echo v2"],"replicas":2}' > $T/a.json; $C apply -f $T/a.json >/dev/null
+i=0; while [ $i -lt 40 ] && ! grep -q v2 $T/logs/ok-0.log 2>/dev/null; do sleep 0.2; i=$((i+1)); done
 grep -q v2 $T/logs/ok-0.log && ok "spec change reruns a finished job" || ko "rerun on change"
 printf '{"name":"x","kind":"job","cmd":["x"],"expose":80,"net":"host"}' > $T/x.json; $C apply -f $T/x.json >/dev/null 2>&1; [ $? = 85 ] && ok "job with expose refused" || ko "job expose"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

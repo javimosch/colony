@@ -239,11 +239,11 @@ func check_pod(raw) (r) {
 	if len(p.volumes) > 0 && p.runtime == "spore" && p.oci == "" {
 		return "runtime spore supports volumes only with oci"
 	}
-	if p.oci != "" && len(p.volumes) > 1 {
-		return "an oci pod has at most one volume (its VM has one disk)"
+	if p.oci != "" && len(p.volumes) > 4 {
+		return "an oci pod has at most four volumes (its VM has four disk slots)"
 	}
-	if p.oci != "" && len(p.volumes) == 1 && p.replicas > 1 {
-		return "an oci pod with a volume runs one replica (the disk is locked by its VM)"
+	if p.oci != "" && len(p.volumes) > 0 && p.replicas > 1 {
+		return "an oci pod with volumes runs one replica (each disk is locked by its VM)"
 	}
 	if p.volume_mib < 0 || p.volume_mib > 1048576 || (p.volume_mib > 0 && len(p.volumes) == 0) {
 		return "volume_mib is the disk size of an oci pod's volume, 1..1048576 (default 1024)"
@@ -904,7 +904,7 @@ func file_store_name(f) (r) {
 
 // a store name is a secret name, or cfg.<name> for a config
 func store_name_ok(n) (r) {
-	if index(n, "cfg.") == 0 {
+	if index(n, "cfg.") == 0 || index(n, "reg.") == 0 {
 		return valid_name(substr(n, 4, len(n)))
 	}
 	return valid_name(n)
@@ -1001,7 +1001,7 @@ func secret_put(name, value) (r) {
 func secret_names() (r) {
 	out := []string{}
 	for _, f := range list_dir(home() + "/secrets") {
-		if index(f, "cfg.") != 0 {
+		if !contains(f, ".") {
 			out = append(out, f)
 		}
 	}
@@ -1234,10 +1234,11 @@ func start_spore(p, inst) (r) {
 		if initrd == "" {
 			return -1
 		}
-		disk = oci_volume_disk(p)
-		if len(p.volumes) == 1 && disk == "" {
+		disks := oci_volume_disks(p)
+		if len(disks) != len(p.volumes) {
 			return -1
 		}
+		disk = join(disks, "\n")
 	} else {
 		for _, e := range p.env {
 			sc = sc + "export " + env_key(e) + "=" + shq(env_val(e)) + "; "
@@ -1277,15 +1278,22 @@ func start_spore(p, inst) (r) {
 		net = " --net on --isolate off --tcp-allow 192.0.2.1:9000=127.0.0.1:" + str(back)
 	}
 	if disk != "" {
-		vp := split(p.volumes[0], ":")
-		ro := len(vp) > 2 && vp[2] == "ro"
-		cl = cl + " virtio_mmio.device=4K@0xd0000000:5 colony.vol=" + vp[1]
-		if ro {
-			cl = cl + ":ro"
-			net = net + " --disk-ro " + shq(disk)
-		} else {
-			net = net + " --disk " + shq(disk)
+		// disk i is the guest's vd<a+i>: spore's windows, in the same order
+		mmio := []string{"4K@0xd0000000:5", "4K@0xd0002000:9", "4K@0xd0003000:10", "4K@0xd0004000:11"}
+		vl := []string{}
+		for di, dpath := range split(disk, "\n") {
+			vp := split(p.volumes[di], ":")
+			ro := len(vp) > 2 && vp[2] == "ro"
+			cl = cl + " virtio_mmio.device=" + mmio[di]
+			if ro {
+				vl = append(vl, vp[1]+":ro")
+				net = net + " --disk-ro " + shq(dpath)
+			} else {
+				vl = append(vl, vp[1])
+				net = net + " --disk " + shq(dpath)
+			}
 		}
+		cl = cl + " colony.vols=" + join(vl, ",")
 	}
 	if p.oci != "" {
 		// stop: the guest init stops the app, syncs and unmounts (inside colony's 5 s)

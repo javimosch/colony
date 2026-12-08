@@ -344,6 +344,31 @@ func handle(req) (r) {
 		}
 		return ok_json(out)
 	}
+	if index(req.path, "/v1/registries") == 0 {
+		// registry credentials: secret store entries reg.<hash of host>, value {host, auth}
+		if req.method == "GET" && req.path == "/v1/registries" {
+			return ok_json(registry_list(sdir() + "/secrets"))
+		}
+		host := reg_host(param(req.path, "/v1/registries/"))
+		if !valid_reg_host(host) {
+			return jerr("400 Bad Request", "registry host must be a name such as ghcr.io or registry.local:5000")
+		}
+		rk := sdir() + "/secrets/" + reg_key(host)
+		if req.method == "PUT" {
+			if !contains(req.body, ":") || len(req.body) > 8192 {
+				return jerr("400 Bad Request", "body is user:password (or user:token)")
+			}
+			system("umask 077 && : > " + shq(rk))
+			write_file(rk, reg_entry(host, trim(req.body)))
+			return ok_json("{\"ok\":true,\"registry\":" + json_quote(host) + "}")
+		}
+		if req.method == "DELETE" {
+			if remove(rk) != 0 {
+				return jerr("404 Not Found", "no credentials for "+host)
+			}
+			return ok_json("{\"ok\":true,\"deleted\":" + json_quote(host) + "}")
+		}
+	}
 	if index(req.path, "/v1/secrets") == 0 || index(req.path, "/v1/configs") == 0 {
 		// configs share the secret store under cfg.<name> (secret names cannot contain a dot)
 		pre := ""
@@ -355,7 +380,7 @@ func handle(req) (r) {
 		if req.method == "GET" && req.path == base {
 			snames := []string{}
 			for _, sf := range list_dir(sdir() + "/secrets") {
-				if pre == "" && index(sf, "cfg.") != 0 {
+				if pre == "" && !contains(sf, ".") {
 					snames = append(snames, sf)
 				}
 				if pre != "" && index(sf, "cfg.") == 0 {
@@ -492,6 +517,13 @@ func handle(req) (r) {
 		for _, a := range mine {
 			for _, k := range store_refs(a.pod) {
 				need[k] = 1
+			}
+			if a.pod.oci != "" {
+				// the credentials for this image's registry, when there are some
+				ork, _, _ := oci_parse(a.pod.oci)
+				if file_size(sdir()+"/secrets/"+reg_key(ork)) > 0 {
+					need[reg_key(ork)] = 1
+				}
 			}
 		}
 		sec := []Secret{}

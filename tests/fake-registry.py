@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """A tiny OCI registry for tests/oci.sh: bearer-token auth, an image index
 (amd64 + arm64), two gzip layers with a whiteout and an opaque directory, a
-tag whose layer does not match its digest, and /stats (blob GET counts)."""
+tag whose layer does not match its digest, and /stats (blob GET counts).
+Private repo priv/app: its token needs the login u1:p1. With "basic" as the
+second argument the registry asks for Basic auth (u1:p1) on everything."""
 import gzip, hashlib, http.server, io, json, sys, tarfile, time
-PORT = int(sys.argv[1]); TOKEN = "tok-123"; blobs = {}; hits = {}
+import base64
+PORT = int(sys.argv[1]); TOKEN = "tok-123"; PTOKEN = "tok-priv"; blobs = {}; hits = {}
+BASIC = len(sys.argv) > 2 and sys.argv[2] == "basic"
+LOGIN = "Basic " + base64.b64encode(b"u1:p1").decode()
 
 def add(data):
     d = "sha256:" + hashlib.sha256(data).hexdigest(); blobs[d] = data; return d
@@ -45,9 +50,19 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path
         if p == "/stats": return self.send(200, json.dumps(hits).encode())
-        if p.startswith("/token"): return self.send(200, json.dumps({"token": TOKEN}).encode())
-        if self.headers.get("Authorization") != "Bearer " + TOKEN:
-            return self.send(401, b"{}", extra={"WWW-Authenticate": 'Bearer realm="http://127.0.0.1:%d/token",service="fake"' % PORT})
+        auth = self.headers.get("Authorization")
+        if BASIC:
+            if auth != LOGIN: return self.send(401, b"{}", extra={"WWW-Authenticate": 'Basic realm="fake"'})
+        else:
+            if p.startswith("/token"):
+                if "priv/" in p:
+                    if auth != LOGIN: return self.send(401, b"{}")
+                    return self.send(200, json.dumps({"token": PTOKEN}).encode())
+                return self.send(200, json.dumps({"token": TOKEN}).encode())
+            want = "Bearer " + (PTOKEN if p.startswith("/v2/priv/") else TOKEN)
+            if p == "/v2/": want = auth if auth in ("Bearer " + TOKEN, "Bearer " + PTOKEN) else "Bearer " + TOKEN
+            if auth != want:
+                return self.send(401, b"{}", extra={"WWW-Authenticate": 'Bearer realm="http://127.0.0.1:%d/token",service="fake"' % PORT})
         if p == "/v2/": return self.send(200, b"{}")
         parts = p.split("/")  # /v2/test/app/{manifests,blobs}/ref
         kind, ref = parts[-2], parts[-1]

@@ -47,8 +47,8 @@ waitfor '! pgrep -f "$T/volumes/vsvc.img" >/dev/null'
 grep -q GOT-TERM $T/logs/svc-0.log && grep -q "COLONY-EXIT 0" $T/logs/svc-0.log && ok "colony stop reached the app in the guest (clean exit)" || ko "stop: $(tail -4 $T/logs/svc-0.log)"
 [ "$(debugfs -R 'cat /bye' $T/volumes/vsvc.img 2>/dev/null)" = bye ] && ok "data written during stop is on the disk" || ko "bye missing"
 e2fsck -fn $T/volumes/vsvc.img >/dev/null 2>&1 && ok "disk is clean after the stop (e2fsck)" || ko "e2fsck: $(e2fsck -fn $T/volumes/vsvc.img 2>&1 | tail -2)"
-for bad in '"volumes":["a:/a","b:/b"]' '"volumes":["a:/a"],"replicas":2' '"volume_mib":5'; do
+for bad in '"volumes":["a:/a","b:/b","c:/c","d:/d","e:/e"]' '"volumes":["a:/a"],"replicas":2' '"volume_mib":5'; do
   printf '{"name":"b","runtime":"spore","kernel":"%s","oci":"x:1",%s}' $K "$bad" > $T/b.json
   $C apply -f $T/b.json >/dev/null 2>&1; [ $? = 85 ] || ko "accepted $bad"
-done; ok "two volumes, volume with 2 replicas, volume_mib alone: refused"
+done; ok "five volumes, volume with 2 replicas, volume_mib alone: refused"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

@@ -173,6 +173,7 @@ func oci_pull(ref) (cfgjs, err) {
 	// anonymous bearer token when the registry asks for one; kept in a 0600
 	// header file so it never shows in argv
 	hdr := ""
+	cred := reg_auth(reg)
 	_, hs, _ := exec("curl -s -m 20 -o /dev/null -D - " + shq(oci_scheme(reg)+"://"+reg+"/v2/") + " 2>/dev/null")
 	wa := ""
 	for _, l := range split(hs, "\n") {
@@ -184,6 +185,15 @@ func oci_pull(ref) (cfgjs, err) {
 		err = "registry " + reg + " did not answer"
 		return
 	}
+	if has_prefix(to_lower(wa), "basic ") {
+		if cred == "" {
+			err = "registry " + reg + " needs a login: colony registry set " + reg
+			return
+		}
+		hdr = d + "/auth"
+		system("umask 077 && : > " + shq(hdr))
+		write_file(hdr, "Authorization: Basic "+base64_encode(cred)+"\n")
+	}
 	if has_prefix(to_lower(wa), "bearer ") {
 		realm := oci_param(wa, "realm")
 		svc := oci_param(wa, "service")
@@ -191,13 +201,25 @@ func oci_pull(ref) (cfgjs, err) {
 		if svc != "" {
 			tu = tu + "&service=" + svc
 		}
-		tc, tb := oci_get(tu, "", "", "")
+		th := ""
+		if cred != "" {
+			// the token request carries the login; from a 0600 header file, not argv
+			th = d + "/auth"
+			system("umask 077 && : > " + shq(th))
+			write_file(th, "Authorization: Basic "+base64_encode(cred)+"\n")
+		}
+		tc, tb := oci_get(tu, th, "", "")
 		tok := jstr(tb, ".token")
 		if tok == "" {
 			tok = jstr(tb, ".access_token")
 		}
 		if tc != 200 || tok == "" {
-			err = "token for " + repo + ": HTTP " + str(tc) + " (private images are not supported yet)"
+			err = "token for " + repo + ": HTTP " + str(tc)
+			if cred == "" {
+				err = err + " (a private image? colony registry set " + reg + ")"
+			} else {
+				err = err + " (check the login for " + reg + ")"
+			}
 			return
 		}
 		hdr = d + "/auth"
@@ -353,11 +375,17 @@ func oci_init() (r) {
 		"  ip link set eth0 up && ip addr add 10.77.0.2/24 dev eth0 && ip route add 192.0.2.0/24 via 10.77.0.1\n" +
 		"  for i in 1 2 3 4; do\n    ( hex=$(printf '%04X' \"$rev\")\n      while :; do\n        grep -q \":$hex 00000000:0000 0A\" /proc/net/tcp || { sleep 0.2; continue; }\n        nc 192.0.2.1 9000 -e nc 127.0.0.1 \"$rev\" 2>/dev/null || sleep 0.2\n      done ) &\n  done\nfi\n" +
 		"if [ -z \"${c:-}\" ]; then echo 'colony: could not read the pod command'; echo 'COLONY-EXIT 127'; reboot -f; fi\n" +
-		"for w in $(cat /proc/cmdline); do case \"$w\" in colony.vol=*) vol=${w#colony.vol=} ;; esac; done\n" +
-		"if [ -n \"${vol:-}\" ]; then\n" +
-		"  t=${vol%:ro}; o=rw; [ \"$t\" != \"$vol\" ] && o=ro\n" +
-		"  i=0; while [ ! -b /dev/vda ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done\n" +
-		"  mkdir -p \"$t\" && mount -t ext4 -o $o /dev/vda \"$t\" || { echo \"colony: cannot mount the volume at $t\"; echo 'COLONY-EXIT 126'; reboot -f; }\n" +
+		"for w in $(cat /proc/cmdline); do case \"$w\" in colony.vols=*) vols=${w#colony.vols=} ;; esac; done\n" +
+		"mounted=''\n" +
+		"if [ -n \"${vols:-}\" ]; then\n" +
+		"  n=0\n" +
+		"  for vol in $(echo \"$vols\" | tr ',' ' '); do\n" +
+		"    dev=/dev/vd$(echo abcd | cut -c$((n+1))); n=$((n+1))\n" +
+		"    t=${vol%:ro}; o=rw; [ \"$t\" != \"$vol\" ] && o=ro\n" +
+		"    i=0; while [ ! -b $dev ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done\n" +
+		"    mkdir -p \"$t\" && mount -t ext4 -o $o $dev \"$t\" || { echo \"colony: cannot mount $dev at $t\"; echo 'COLONY-EXIT 126'; reboot -f; }\n" +
+		"    mounted=\"$t $mounted\"\n" +
+		"  done\n" +
 		"fi\n" +
 		"[ -f /.colony/secrets.env ] && . /.colony/secrets.env\n" +
 		"echo COLONY-START\n" +
@@ -365,13 +393,16 @@ func oci_init() (r) {
 		"# colony stop: spore writes colony-stop on the console\n" +
 		"( while read -r l; do [ \"$l\" = colony-stop ] && kill -TERM $app 2>/dev/null; done ) </dev/console &\n" +
 		"wait $app; rc=$?\n" +
-		"sync; [ -n \"${vol:-}\" ] && umount \"${vol%:ro}\" 2>/dev/null\n" +
+		"sync; for t in $mounted; do umount \"$t\" 2>/dev/null; done\n" +
 		"echo \"COLONY-EXIT $rc\"\nreboot -f\n"
 }
 
 // "" when the image is ready; otherwise the reason, and a pull is started
 func oci_ready(p) (r) {
 	d := oci_dir(p.oci)
+	if len(p.volumes) > 1 && !spore_multi_disk() {
+		return "this node's spore takes one disk: update spore for " + str(len(p.volumes)) + " volumes"
+	}
 	if file_size(d+"/initrd.gz") > 0 && file_size(d+"/config") > 0 && read_file(d+"/init.sha") == sha256(oci_init()) {
 		return ""
 	}
@@ -449,25 +480,90 @@ func oci_guest_initrd(p, inst) (r) {
 	return out
 }
 
-// volumes/NAME.img: an ext4 disk made once (sparse) for an oci pod's volume
-func oci_volume_disk(p) (r) {
-	if len(p.volumes) != 1 {
-		return ""
-	}
-	name := split(p.volumes[0], ":")[0]
+// volumes/NAME.img: one ext4 disk per volume, made once (sparse); in the
+// pod's order. Fewer paths than volumes means a disk could not be made.
+func oci_volume_disks(p) (r) {
+	r = []string{}
 	mkdir(home() + "/volumes")
-	img := home() + "/volumes/" + name + ".img"
-	if file_size(img) > 0 {
-		return img
-	}
 	mib := p.volume_mib
 	if mib <= 0 {
 		mib = 1024
 	}
-	code, _, _ := exec("umask 077 && truncate -s " + str(mib) + "M " + shq(img+".new") + " && mkfs.ext4 -q -F -I 256 -E root_owner=0:0 " + shq(img+".new") + " 2>/dev/null && mv " + shq(img+".new") + " " + shq(img))
-	if code != 0 {
-		remove(img + ".new")
+	for _, v := range p.volumes {
+		img := home() + "/volumes/" + split(v, ":")[0] + ".img"
+		if file_size(img) <= 0 {
+			code, _, _ := exec("umask 077 && truncate -s " + str(mib) + "M " + shq(img+".new") + " && mkfs.ext4 -q -F -I 256 -E root_owner=0:0 " + shq(img+".new") + " 2>/dev/null && mv " + shq(img+".new") + " " + shq(img))
+			if code != 0 {
+				remove(img + ".new")
+				return r
+			}
+		}
+		r = append(r, img)
+	}
+}
+
+// spore before multi-disk support takes one --disk
+func spore_multi_disk() (r) {
+	bin := env("COLONY_SPORE")
+	if bin == "" {
+		bin = "spore"
+	}
+	_, out, _ := exec(shq(bin) + " guide 2>/dev/null")
+	return contains(out, "up to 4 disks")
+}
+
+// registry credentials. "docker.io" and "index.docker.io" mean Docker Hub's
+// registry-1.docker.io, which is what oci_parse returns.
+func reg_host(h) (r) {
+	r = to_lower(trim(h))
+	if r == "docker.io" || r == "index.docker.io" || r == "hub.docker.com" {
+		r = "registry-1.docker.io"
+	}
+}
+
+func valid_reg_host(h) (r) {
+	if len(h) == 0 || len(h) > 253 {
+		return false
+	}
+	ok := "abcdefghijklmnopqrstuvwxyz0123456789.-:"
+	for _, i := range upto(len(h)) {
+		if !contains(ok, substr(h, i, i+1)) {
+			return false
+		}
+	}
+	return !has_prefix(h, "-") && !has_prefix(h, ".")
+}
+
+func reg_key(host) (r) {
+	return "reg." + substr(sha256(reg_host(host)), 0, 24)
+}
+
+type RegEntry struct {
+	host string
+	auth string
+}
+
+func reg_entry(host, auth) (r) {
+	return json(RegEntry{host: reg_host(host), auth: auth})
+}
+
+// "user:password" for this registry, or ""
+func reg_auth(reg) (r) {
+	raw := read_file(secret_path(reg_key(reg)))
+	if raw == "" {
 		return ""
 	}
-	return img
+	return parse(raw, RegEntry{}).auth
+}
+
+// [{host, user}] (never the password)
+func registry_list(dir) (r) {
+	out := []string{}
+	for _, f := range list_dir(dir) {
+		if index(f, "reg.") == 0 {
+			e := parse(read_file(dir+"/"+f), RegEntry{})
+			out = append(out, "{\"host\":"+json_quote(e.host)+",\"user\":"+json_quote(substr(e.auth, 0, index(e.auth, ":")))+"}")
+		}
+	}
+	return "[" + join(out, ",") + "]"
 }

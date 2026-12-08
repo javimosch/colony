@@ -158,10 +158,11 @@ cmd, env and working directory apply. A pod `cmd` replaces the entrypoint and
 cmd together.
 
 **Storage:** an `oci` pod can have the following:
-- **One volume:** an ext4 disk image, `volumes/NAME.img` on the node, made
-  once (sparse) with `volume_mib` (default 1024). It is kept across restarts,
-  pinned to its node like any volume, and limited to one replica because the
-  VM locks the disk.
+- **Up to four volumes:** each is an ext4 disk image, `volumes/NAME.img` on
+  the node, made once (sparse) with `volume_mib` (default 1024). They are kept
+  across restarts and pinned to their node like any volume. A pod with volumes
+  runs one replica because its VM locks each disk. More than one volume needs
+  a spore that takes several `--disk` flags.
 - **Secrets** (as env) and **`files`**: they go in a small archive appended to
   the guest's initrd, never on the kernel command line, which any host user
   can read with `ps`.
@@ -177,9 +178,24 @@ syncs and unmounts the disk, all within colony's 5 s stop window. A real
  "expose":6379,"guest_port":6379,"net":"host"}
 ```
 
+**Private registries:**
+
+```sh
+printf %s "$USER:$TOKEN" | colony registry set ghcr.io
+colony registry list          # hosts and users, never passwords
+```
+
+- **How the login is used:** a registry that asks for a Bearer token (Docker
+  Hub, GHCR) gets the login on the token request. A registry that asks for
+  Basic auth (a self-hosted `registry:2` with htpasswd) gets it on every
+  request.
+- **Where it is kept:** logins live in the secret store, are owner-only and
+  never go on a command line.
+- **Clusters:** a node receives only the logins for the registries of the
+  pods it runs.
+
 **Limits:**
-- No private registries yet.
-- One volume per `oci` pod, and no `binds`.
+- No `binds` for `oci` pods.
 - A disk volume (`NAME.img`) and a directory volume used by cell pods are
   different things: use separate names.
 - The node needs `mkfs.ext4`, a static busybox (`COLONY_BUSYBOX`) and a cell

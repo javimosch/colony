@@ -118,6 +118,7 @@ func help_json() (r) {
 		"\"drain\":{\"args\":[\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"events\":{\"args\":[\"[prefix]\"],\"flags\":[],\"auth\":true}," +
 		"\"volumes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
+		"\"registry set|delete|list\":{\"args\":[\"host\"],\"flags\":[],\"auth\":true,\"stdin\":\"user:password for set\"}," +
 		"\"pull\":{\"args\":[\"image\"],\"flags\":[],\"auth\":false}," +
 		"\"convert\":{\"args\":[],\"flags\":[\"-f FILE|-\",\"--dir DIR\",\"--with-secrets\",\"--kernel PATH\"],\"auth\":false}," +
 		"\"config set|delete|list\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true,\"stdin\":\"value for set\"}," +
@@ -249,6 +250,45 @@ func main() {
 				die(92, "not_found", "no such pod: "+a[2], "colony get")
 			}
 			println(out)
+		}
+	} else if c == "registry" {
+		// logins for private registries: colony registry set HOST < "user:password"
+		rsub := ""
+		if len(a) > 2 {
+			rsub = a[2]
+		}
+		if rsub == "list" {
+			if remote {
+				println(api("GET", "/v1/registries", ""))
+			} else {
+				println(registry_list(home() + "/secrets"))
+			}
+			exit(0)
+		}
+		if len(a) < 4 || !valid_reg_host(reg_host(a[3])) || (rsub != "set" && rsub != "delete") {
+			die(80, "invalid_arguments", "registry set HOST (user:password on stdin) | registry delete HOST | registry list", "printf %s \"$USER:$TOKEN\" | colony registry set ghcr.io")
+		}
+		rh := reg_host(a[3])
+		if rsub == "set" {
+			ra := trim(read_file("/dev/stdin"))
+			if !contains(ra, ":") {
+				die(82, "missing_value", "stdin must be user:password (or user:token)", "printf %s \"$USER:$TOKEN\" | colony registry set "+rh)
+			}
+			if remote {
+				println(api("PUT", "/v1/registries/"+rh, ra))
+			} else {
+				secret_put(reg_key(rh), reg_entry(rh, ra))
+				println("{\"ok\":true,\"registry\":" + json_quote(rh) + "}")
+			}
+		} else {
+			if remote {
+				println(api("DELETE", "/v1/registries/"+rh, ""))
+			} else {
+				if remove(secret_path(reg_key(rh))) != 0 {
+					die(92, "not_found", "no credentials for "+rh, "colony registry list")
+				}
+				println("{\"ok\":true,\"deleted\":" + json_quote(rh) + "}")
+			}
 		}
 	} else if c == "pull" {
 		// fetch an OCI image and build its spore initrd (the agent runs this itself)
