@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- helm works against colony: install, upgrade, rollback, history, status,
+  list, uninstall. New: Services and ServiceAccounts in the Kubernetes API,
+  dotted names for stored-only objects, set-based label selectors on
+  stored objects, `/openapi/v2` (protobuf) for helm's validation.
+
 ## v1.10.0 (2026-12-08) — kubectl works against colony
 
 Nodes need [cell v1.1.0](https://github.com/javimosch/cell/releases/tag/v1.1.0)

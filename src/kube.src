@@ -142,6 +142,105 @@ func kube_pod_row(i, p) (r) {
 }
 
 // pods carry one label, app=<colony pod>; equality selectors only
+// the requirements of a label selector, split at commas outside parentheses
+func kube_sel_terms(sel) (r) {
+	r = []string{}
+	cur := ""
+	depth := 0
+	for _, c := range split(url_decode(sel), "") {
+		if c == "(" {
+			depth = depth + 1
+		}
+		if c == ")" {
+			depth = depth - 1
+		}
+		if c == "," && depth == 0 {
+			r = append(r, trim(cur))
+			cur = ""
+			continue
+		}
+		cur = cur + c
+	}
+	if trim(cur) != "" {
+		r = append(r, trim(cur))
+	}
+	return r
+}
+
+// does a stored object match a label selector: k=v, k==v, k!=v, k in (a,b),
+// k notin (a,b), k, !k
+func kube_obj_sel_ok(sel, obj) (r) {
+	labels := jp_get(jp_get(obj, "metadata"), "labels")
+	for _, t := range kube_sel_terms(sel) {
+		if t == "" {
+			continue
+		}
+		set := ""
+		op := ""
+		k := ""
+		i := index(t, " notin ")
+		if i > 0 {
+			op = "notin"
+			k = trim(substr(t, 0, i))
+			set = substr(t, i+7, len(t))
+		} else if index(t, " in ") > 0 {
+			i = index(t, " in ")
+			op = "in"
+			k = trim(substr(t, 0, i))
+			set = substr(t, i+4, len(t))
+		} else if index(t, "!=") > 0 {
+			op = "!="
+			k = trim(substr(t, 0, index(t, "!=")))
+			set = trim(substr(t, index(t, "!=")+2, len(t)))
+		} else if index(t, "=") > 0 {
+			op = "="
+			k = trim(substr(t, 0, index(t, "=")))
+			set = trim(replace(substr(t, index(t, "=")+1, len(t)), "=", ""))
+		} else if has_prefix(t, "!") {
+			op = "absent"
+			k = trim(substr(t, 1, len(t)))
+		} else {
+			op = "present"
+			k = t
+		}
+		raw := ""
+		if labels != "" {
+			raw = jp_get(labels, k)
+		}
+		have := raw != "" && raw != "null"
+		v := json_unquote(raw)
+		vals := []string{}
+		for _, x := range split(replace(replace(set, "(", ""), ")", ""), ",") {
+			vals = append(vals, trim(x))
+		}
+		inset := false
+		for _, x := range vals {
+			if have && x == v {
+				inset = true
+			}
+		}
+		if op == "=" && !(have && v == set) {
+			return false
+		}
+		if op == "!=" && have && v == set {
+			return false
+		}
+		if op == "in" && !inset {
+			return false
+		}
+		if op == "notin" && inset {
+			return false
+		}
+		if op == "present" && !have {
+			return false
+		}
+		if op == "absent" && have {
+			return false
+		}
+	}
+	return true
+}
+
 func kube_sel_ok(sel, p) (r) {
 	for _, t := range split(replace(url_decode(sel), "==", "="), ",") {
 		t = trim(t)
@@ -245,6 +344,12 @@ func kube_handle(req, scoped) (r) {
 	if pth == "/version" {
 		return ok_json("{\"major\":\"1\",\"minor\":\"30\",\"gitVersion\":\"v1.30.0-colony\",\"platform\":\"linux/amd64\"}")
 	}
+	// helm validates against OpenAPI v2, fetched as protobuf: an empty
+	// document (swagger "2.0", info) has no definitions, so nothing is
+	// rejected and the server validates on write
+	if pth == "/openapi/v2" {
+		return ok_bytes("application/com.github.proto-openapi.spec.v2.v1.0+protobuf", from_hex("0a03322e30120c0a06636f6c6f6e7912027631"))
+	}
 	if pth == "/openapi/v3" {
 		return ok_json("{\"paths\":{\"api/v1\":{\"serverRelativeURL\":\"/openapi/v3/api/v1?hash=c1\"},\"apis/apps/v1\":{\"serverRelativeURL\":\"/openapi/v3/apis/apps/v1?hash=c1\"},\"apis/batch/v1\":{\"serverRelativeURL\":\"/openapi/v3/apis/batch/v1?hash=c1\"}}}")
 	}
@@ -270,7 +375,7 @@ func kube_handle(req, scoped) (r) {
 		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"batch/v1\",\"resources\":[" + kube_wres("jobs", "Job", "job") + "," + kube_wres("cronjobs", "CronJob", "cj") + "]}")
 	}
 	if pth == "/api/v1" {
-		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"v1\",\"resources\":[" + kube_res("pods", "Pod", "po", true) + "," + kube_res("nodes", "Node", "no", false) + "," + kube_res("namespaces", "Namespace", "ns", false) + "," + kube_res("events", "Event", "ev", true) + "," + kube_wres("configmaps", "ConfigMap", "cm") + "," + kube_wres("secrets", "Secret", "secret") + "]}")
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"v1\",\"resources\":[" + kube_res("pods", "Pod", "po", true) + "," + kube_res("nodes", "Node", "no", false) + "," + kube_res("namespaces", "Namespace", "ns", false) + "," + kube_res("events", "Event", "ev", true) + "," + kube_wres("configmaps", "ConfigMap", "cm") + "," + kube_wres("secrets", "Secret", "secret") + "," + kube_wres("services", "Service", "svc") + "," + kube_wres("serviceaccounts", "ServiceAccount", "sa") + "]}")
 	}
 	if index(pth, "/api/v1/") != 0 {
 		if index(pth, "/apis/") == 0 {
@@ -512,6 +617,12 @@ func kube_kind(group, res) (r) {
 	if group == "" && res == "secrets" {
 		return "Secret"
 	}
+	if group == "" && res == "services" {
+		return "Service"
+	}
+	if group == "" && res == "serviceaccounts" {
+		return "ServiceAccount"
+	}
 	if group == "apps" && res == "deployments" {
 		return "Deployment"
 	}
@@ -591,7 +702,7 @@ func kube_apply(req, obj, del) (r) {
 	if kd != "ConfigMap" && kd != "Secret" && len(pods) > 0 {
 		all := json_to_yaml(obj)
 		for _, f := range sort(list_dir(sdir() + "/kobj")) {
-			if has_prefix(f, "configmaps."+ns+".") || has_prefix(f, "secrets."+ns+".") {
+			if has_prefix(f, "configmaps."+ns+".") || has_prefix(f, "secrets."+ns+".") || has_prefix(f, "services."+ns+".") {
 				all = all + "---\n" + json_to_yaml(read_file(sdir()+"/kobj/"+f))
 			}
 		}
@@ -655,7 +766,7 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 	if scoped != "" && ns != scoped {
 		return kube_status(403, "Forbidden", "this token sees only namespace "+scoped)
 	}
-	if ns != "" && !valid_name(ns) || name != "" && !valid_name(name) {
+	if ns != "" && !valid_name(ns) || name != "" && !kube_name_ok(res, name) {
 		return kube_status(400, "Bad Request", "bad namespace or name")
 	}
 	if req.method == "GET" && name == "" && kube_watching(req) {
@@ -664,9 +775,13 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 	if req.method == "GET" && name == "" {
 		items := []string{}
 		fn := kube_fsel_name(req)
+		ls := query(req, "labelSelector")
 		for _, f := range sort(list_dir(sdir() + "/kobj")) {
 			if has_prefix(f, res+".") && (ns == "" || has_prefix(f, res+"."+ns+".")) && (fn == "" || has_suffix(f, "."+fn+".json")) {
-				items = append(items, kube_with_status(res, read_file(sdir()+"/kobj/"+f)))
+				o := read_file(sdir() + "/kobj/" + f)
+				if ls == "" || kube_obj_sel_ok(ls, o) {
+					items = append(items, kube_with_status(res, o))
+				}
 			}
 		}
 		if kube_wants_table(req) && (res == "deployments" || res == "statefulsets") {
@@ -703,11 +818,16 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 		if file_size(f) <= 0 {
 			return kube_status(404, "Not Found", res+" \""+name+"\" not found")
 		}
-		bad := kube_apply(req, read_file(f), true)
-		if bad.status != "" {
-			return bad
+		if res != "serviceaccounts" && valid_name(name) {
+			bad := kube_apply(req, read_file(f), true)
+			if bad.status != "" {
+				return bad
+			}
 		}
 		remove(f)
+		if res == "services" {
+			kube_reapply(req, ns)
+		}
 		if res == "deployments" {
 			system("rm -rf -- " + shq(kube_hist_dir(ns, name)))
 		}
@@ -728,9 +848,13 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 		name = on
 		f = kube_obj_file(res, ns, name)
 	}
-	if !valid_name(on) || on != name {
-		return kube_status(400, "Bad Request", "metadata.name must be "+name+" ([a-z0-9-]{1,48})")
+	if !kube_name_ok(res, on) || on != name {
+		return kube_status(400, "Bad Request", "metadata.name must be "+name+" ([a-z0-9-]{1,48}; ConfigMaps, Secrets and ServiceAccounts may also use dots, up to 253)")
 	}
+	// kept only, not turned into colony objects: ServiceAccounts, and ConfigMaps
+	// and Secrets whose names colony cannot use (helm's release Secrets
+	// sh.helm.release.v1.NAME.vN)
+	keep := res == "serviceaccounts" || !valid_name(on)
 	if json_field(obj, ".metadata.namespace") != "" && json_field(obj, ".metadata.namespace") != ns {
 		return kube_status(400, "Bad Request", "metadata.namespace does not match the path ("+ns+")")
 	}
@@ -759,16 +883,51 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 	if res == "deployments" {
 		obj = kube_revision(ns, name, obj)
 	}
-	bad := kube_apply(req, obj, false)
-	if bad.status != "" {
-		return bad
+	if !keep {
+		bad := kube_apply(req, obj, false)
+		if bad.status != "" {
+			return bad
+		}
 	}
 	mkdir(sdir() + "/kobj")
 	durable_write(f, obj)
+	if res == "services" {
+		kube_reapply(req, ns)
+	}
 	if req.method == "POST" || !exists {
 		return response("201 Created", "application/json", obj)
 	}
 	return ok_json(obj)
+}
+
+// a Kubernetes object name colony accepts for this resource: its own names,
+// or for objects it only stores, a DNS subdomain (a-z 0-9 - ., 253 at most)
+func kube_name_ok(res, n) (r) {
+	if valid_name(n) {
+		return true
+	}
+	if res != "configmaps" && res != "secrets" && res != "serviceaccounts" {
+		return false
+	}
+	if len(n) == 0 || len(n) > 253 || has_prefix(n, ".") || has_suffix(n, ".") || contains(n, "..") {
+		return false
+	}
+	for _, c := range split(n, "") {
+		if !contains("abcdefghijklmnopqrstuvwxyz0123456789-.", c) {
+			return false
+		}
+	}
+	return true
+}
+
+// a Service changed: convert the namespace's workloads again, so the expose
+// port of the pods it selects follows (Services are folded into pods)
+func kube_reapply(req, ns) {
+	for _, f := range sort(list_dir(sdir() + "/kobj")) {
+		if has_prefix(f, "deployments."+ns+".") || has_prefix(f, "statefulsets."+ns+".") || has_prefix(f, "daemonsets."+ns+".") {
+			_ = kube_apply(req, read_file(sdir()+"/kobj/"+f), false)
+		}
+	}
 }
 
 // the object after a PATCH; "!CODE Reason|message" on failure

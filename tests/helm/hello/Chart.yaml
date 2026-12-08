@@ -1,0 +1,5 @@
+apiVersion: v2
+name: hello
+description: a tiny chart for colony's helm test (commands, not images)
+version: 0.1.0
+appVersion: "1"

@@ -1,0 +1,3 @@
+replicaCount: 1
+message: hello-from-helm
+port: 8080

@@ -201,6 +201,16 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   cell with a private devpts), sized and resized from kubectl's terminal.
   Scoped tokens need the `edit` role. Pods with `runtime: spore` are not
   supported.
+- `helm install`, `upgrade`, `rollback`, `history`, `status`, `list` and
+  `uninstall` work (`tests/helm.sh`). helm's release Secrets
+  (`sh.helm.release.v1.NAME.vN`) are stored as sent: ConfigMaps, Secrets
+  and ServiceAccounts may have dotted names, and such objects are kept but
+  not turned into colony configs or secrets. Label selectors on stored
+  objects support `=`, `!=`, `in`, `notin`, `key` and `!key`. Services
+  are stored and folded into the pods they select (the expose port), and
+  changing one re-applies the namespace's workloads. ServiceAccounts are
+  stored only. Containers need a `command`: charts that rely on an image's
+  entrypoint (most public charts) need runtime spore with `oci`.
 - `kubectl cp` works both ways (tar over exec; the pod needs `tar`, which
   the host's `/usr` provides to cell pods).
 - `kubectl port-forward` works (kubectl 1.31 or later, which tunnels
