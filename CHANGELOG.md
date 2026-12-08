@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.7.0 (2026-12-08) — startup probes, cpu requests
 
 - Startup probes: `startup` and `startup_timeout_ms`; liveness and readiness
   wait until it passes once. `convert` maps `startupProbe`.

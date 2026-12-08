@@ -16,7 +16,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 - **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
 - **Sidecars:** each sidecar becomes its own pod.
 
-## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% now
+## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0
 
 | Kubernetes feature | colony at v1.5.0 (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
@@ -41,7 +41,7 @@ they can: one volume (an ext4 disk), secrets and files. A real
 `redis:7-alpine` kept its data across a restart. That puts v1.5.0 at
 about 55%. In v1.6.0, private registries and up to four volumes per image
 pod raised the images and volumes rows. The overall estimate is about 57%:
-two rows are a small part of the whole. After v1.6.0, startup probes and cpu
+two rows are a small part of the whole. In v1.7.0, startup probes and cpu
 requests (scheduled, and capped where the host allows) raised the probes and
 limits rows: about 59%.
 
@@ -84,7 +84,7 @@ Roughly by impact:
   deliberate non-goal.
 - **High availability:** one control-plane server; no namespaces and no RBAC.
 - **Workload details:** StatefulSet identity and per-replica storage, true
-  DaemonSets. (CPU requests and a startup probe are done after v1.6.0; a
+  DaemonSets. (CPU requests and a startup probe are done in v1.7.0; a
   cpu cap needs the cgroup cpu controller delegated on the node.)
 
 Private registries and up to four volumes per image pod are done in v1.6.0.
