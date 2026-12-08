@@ -85,6 +85,7 @@ type Beat struct {
 	pulls []VolPull
 	deletes []string
 	snapops []string
+	snappulls []VolPull
 }
 
 // a volume this node copies from another node (colony volume move)
@@ -641,20 +642,22 @@ func start(p, inst) (r) {
 	for _, k := range keys {
 		c = c + " --env " + k
 	}
+	// the subshell closes what it inherited from this node (listening
+	// sockets would otherwise outlive the node, held by the jail), then execs
+	// cell, so $! stays cell's pid
 	if len(keys) > 0 {
-		// the subshell execs cell, so $! stays cell's pid
-		c = "( set -a; . " + shq(envf) + "; set +a; exec " + c
+		c = "( " + close_fds_sh() + "; set -a; . " + shq(envf) + "; set +a; exec " + c
+	} else {
+		c = "( " + close_fds_sh() + "; exec " + c
 	}
 	c = c + " --"
 	for _, a := range p.cmd {
 		c = c + " " + shq(a)
 	}
 	log := home() + "/logs/" + inst + ".log"
-	if len(keys) > 0 {
-		c = c + " )"
-	}
+	c = c + " )"
 	c = c + " >>" + shq(log) + " 2>&1 </dev/null & echo $!"
-	code, out, _ := exec(c)
+	code, out, _ := exec("bash -c " + shq(c))
 	if code != 0 {
 		return -1
 	}
@@ -1711,7 +1714,7 @@ func start_spore(p, inst) (r) {
 		c = "sh -c " + shq(shq(self_exe())+" vmrelay "+str(port)+" "+str(back)+" & r=$!; "+c+" & s=$!; trap 'kill $s $r 2>/dev/null' TERM; wait $s; kill $r 2>/dev/null")
 	}
 	log := home() + "/logs/" + inst + ".log"
-	code, out, _ := exec(c + " >>" + shq(log) + " 2>&1 </dev/null & echo $!")
+	code, out, _ := exec("bash -c " + shq("( "+close_fds_sh()+"; exec "+c+" ) >>"+shq(log)+" 2>&1 </dev/null & echo $!"))
 	if code != 0 {
 		return -1
 	}
@@ -2739,4 +2742,39 @@ func snap_op(op, want) (r) {
 		return ""
 	}
 	return "bad op"
+}
+
+// copy a snapshot from another node (snapshot-copy): fetch, check, keep
+func snap_pull(vp) {
+	vs := split(vp.name, "@")
+	mkdir(snap_dir())
+	system("chmod 700 " + shq(snap_dir()))
+	hdr := home() + "/run/.spull-" + vp.name + ".hdr"
+	system("umask 077 && : > " + shq(hdr))
+	write_file(hdr, "Authorization: Bearer "+vp.token+"\n")
+	_, meta, _ := exec("curl -sf -m 60 -H @" + shq(hdr) + " " + shq(vp.url+".sha"))
+	kind := json_field(meta, ".kind")
+	want := json_field(meta, ".sha256")
+	part := snap_dir() + "/." + vp.name + ".part"
+	code := system("curl -sf -m 3600 -H @" + shq(hdr) + " -o " + shq(part) + " " + shq(vp.url+".data"))
+	remove(hdr)
+	_, got, _ := exec("sha256sum " + shq(part) + " 2>/dev/null")
+	if code != 0 || len(want) != 64 || substr(trim(got), 0, 64) != want || (kind != "tar" && kind != "img") {
+		eprintln("{\"snapshot_copy\":" + json_quote(vp.name) + ",\"error\":\"transfer failed or checksum mismatch; will retry\"}")
+		remove(part)
+		remove(home() + "/run/spulling-" + vp.name)
+		return
+	}
+	dst := snap_dir() + "/" + vs[0] + "@" + vs[1] + "." + kind
+	write_file(dst+".sha256", want)
+	system("mv -f " + shq(part) + " " + shq(dst))
+	remove(home() + "/run/spulling-" + vp.name)
+	eprintln("{\"snapshot_copy\":" + json_quote(vp.name) + ",\"done\":true}")
+}
+
+// bash: close every inherited fd above 2. No redirection on the loop: bash
+// would park stderr on a high fd that the loop then closes. (This process's sockets carry no
+// close-on-exec flag: machin has no way to set it)
+func close_fds_sh() (r) {
+	return "for f in /proc/self/fd/*; do n=${f##*/}; [ \"$n\" -gt 2 ] && eval \"exec $n>&-\"; done"
 }

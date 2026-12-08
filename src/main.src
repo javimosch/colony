@@ -169,6 +169,12 @@ func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, api
 						go snap_run(so, beat.assign)
 					}
 				}
+				for _, sp := range beat.snappulls {
+					if ha_name_ok(sp.name) && file_size(home()+"/run/spulling-"+sp.name) < 0 {
+						write_file(home()+"/run/spulling-"+sp.name, str(now_ms()))
+						go snap_pull(sp)
+					}
+				}
 				for _, sd := range list_dir(home() + "/run/snapdone") {
 					if !has(insop, sd) {
 						remove(home() + "/run/snapdone/" + sd)
@@ -235,8 +241,9 @@ func help_json() (r) {
 		"\"volume delete\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
 		"\"volume snapshot\":{\"args\":[\"name\"],\"flags\":[\"--name <snap>\"],\"auth\":true}," +
 		"\"volume snapshots\":{\"args\":[\"name?\"],\"flags\":[],\"auth\":true}," +
-		"\"volume restore\":{\"args\":[\"name\"],\"flags\":[\"--from <snap>\"],\"auth\":true}," +
+		"\"volume restore\":{\"args\":[\"name\"],\"flags\":[\"--from <snap>\",\"--node <node>\"],\"auth\":true}," +
 		"\"volume snapshot-delete\":{\"args\":[\"name\"],\"flags\":[\"--name <snap>\"],\"auth\":true}," +
+		"\"volume snapshot-copy\":{\"args\":[\"name\"],\"flags\":[\"--name <snap>\",\"--to <node>\"],\"auth\":true}," +
 		"\"volume move\":{\"args\":[\"name\"],\"flags\":[\"--to <node>\"],\"auth\":true}," +
 		"\"token\":{\"args\":[\"create|revoke|list\",\"node\"],\"flags\":[],\"auth\":true}," +
 		"\"export\":{\"args\":[],\"flags\":[\"--with-secrets\"],\"auth\":true}," +
@@ -685,7 +692,7 @@ func main() {
 			}
 			exit(0)
 		}
-		if len(a) < 4 || (a[2] != "release" && a[2] != "delete" && a[2] != "move" && a[2] != "snapshot" && a[2] != "restore" && a[2] != "snapshot-delete") || !valid_name(a[3]) {
+		if len(a) < 4 || (a[2] != "release" && a[2] != "delete" && a[2] != "move" && a[2] != "snapshot" && a[2] != "restore" && a[2] != "snapshot-delete" && a[2] != "snapshot-copy") || !valid_name(a[3]) {
 			die(80, "invalid_arguments", "volume release NAME | volume delete NAME | volume move NAME --to NODE", "colony volume move media --to n2")
 		}
 		if a[2] == "delete" {
@@ -703,6 +710,18 @@ func main() {
 			println("{\"ok\":true,\"deleted\":" + json_quote(a[3]) + "}")
 			exit(0)
 		}
+		if a[2] == "snapshot-copy" {
+			if !remote {
+				die(80, "needs_server", "snapshot-copy copies between nodes of a cluster", "COLONY_SERVER=http://ctl:7470 colony volume snapshot-copy "+a[3]+" --name S --to n2")
+			}
+			sn := flag(a, "--name", "")
+			to := flag(a, "--to", "")
+			if !valid_name(sn) || !valid_name(to) {
+				die(80, "invalid_arguments", "volume snapshot-copy NAME --name S --to NODE", "colony volume snapshot-copy data --name nightly --to n2")
+			}
+			println(api("POST", "/v1/volumes/"+a[3]+"/snapshot-copy?name="+sn+"&to="+to, ""))
+			exit(0)
+		}
 		if a[2] == "snapshot" || a[2] == "restore" || a[2] == "snapshot-delete" {
 			sn := flag(a, "--name", "")
 			if a[2] == "restore" {
@@ -718,6 +737,9 @@ func main() {
 				q := "?name=" + sn
 				if a[2] == "restore" {
 					q = "?from=" + sn
+					if valid_name(flag(a, "--node", "")) {
+						q = q + "&node=" + flag(a, "--node", "")
+					}
 				}
 				println(api("POST", "/v1/volumes/"+a[3]+"/"+a[2]+q, ""))
 				exit(0)

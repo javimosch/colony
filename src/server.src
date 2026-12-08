@@ -111,6 +111,11 @@ func schedule() (r) {
 			if file_size(sdir()+"/vmove/"+vn) >= 0 {
 				mvw = "volume " + vn + " is moving (" + replace(trim(read_file(sdir()+"/vmove/"+vn)), " ", " -> ") + ")"
 			}
+			for _, qf := range list_dir(sdir() + "/vsnap") {
+				if has_prefix(qf, "restore."+vn+"@") {
+					mvw = "volume " + vn + " is being restored from a snapshot"
+				}
+			}
 		}
 		if mvw != "" {
 			if cur != "" {
@@ -508,6 +513,9 @@ func handle(req) (r) {
 			return ok_json(out + "]")
 		}
 		vn := param(path_of(req.path), "/v1/volumes/")
+		if req.method == "POST" && has_suffix_s(vn, "/snapshot-copy") {
+			return snap_copy_queue(substr(vn, 0, len(vn)-14), query(req, "name"), query(req, "to"))
+		}
 		for _, sop := range []string{"snapshot", "restore", "snapshot-delete"} {
 			if req.method == "POST" && has_suffix_s(vn, "/"+sop) {
 				return snap_queue(substr(vn, 0, len(vn)-len(sop)-1), sop, req)
@@ -816,9 +824,36 @@ func handle(req) (r) {
 			}
 		}
 		sops := []string{}
+		spulls := []VolPull{}
 		for _, f := range sort(list_dir(sdir() + "/vsnap")) {
-			if trim(read_file(sdir()+"/vsnap/"+f)) == n.name {
+			if trim(read_file(sdir()+"/vsnap/"+f)) != n.name {
+				continue
+			}
+			if index(f, "copy.") != 0 {
 				sops = append(sops, f)
+				continue
+			}
+			sn := substr(f, 5, len(f))
+			got := false
+			for _, e := range n.snaps {
+				if has_prefix(e, sn+"=") {
+					got = true
+				}
+			}
+			if got {
+				remove(sdir() + "/vsnap/" + f)
+				emit_event(sdir(), "Normal", "SnapshotCopied", sn, "now also on "+n.name)
+				continue
+			}
+			// a live node that has it, as the source
+			for _, sn2 := range load_nodes() {
+				if sn2.name != n.name && sn2.api_port > 0 && node_live(sn2, now_ms()) && len(spulls) == 0 {
+					for _, e := range sn2.snaps {
+						if has_prefix(e, sn+"=") && len(spulls) == 0 {
+							spulls = append(spulls, VolPull{name: sn, url: "http://" + sn2.addr + ":" + str(sn2.api_port) + "/v1/snapshots/" + sn, token: node_token_for(sn2.name)})
+						}
+					}
+				}
 			}
 		}
 		// delete orders for this node, dropped once it no longer reports the volume
@@ -890,7 +925,7 @@ func handle(req) (r) {
 				pulls = append(pulls, VolPull{name: mvn, url: "http://" + fn.addr + ":" + str(fn.api_port) + "/v1/volumes/" + mvn, token: node_token_for(mvs[0])})
 			}
 		}
-		return ok_json("{\"secrets\":" + json(sec) + ",\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view(), sdir())) + ",\"pulls\":" + json(pulls) + ",\"deletes\":" + json(dels) + ",\"snapops\":" + json(sops) + ",\"epoch\":" + str(ha_epoch()) + "}")
+		return ok_json("{\"secrets\":" + json(sec) + ",\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view(), sdir())) + ",\"pulls\":" + json(pulls) + ",\"deletes\":" + json(dels) + ",\"snapops\":" + json(sops) + ",\"snappulls\":" + json(spulls) + ",\"epoch\":" + str(ha_epoch()) + "}")
 	}
 	return jerr("404 Not Found", "no such route")
 }
@@ -955,6 +990,37 @@ func node_handle(req) (r) {
 	}
 	if !authed(req) {
 		return jerr("401 Unauthorized", "missing or wrong bearer token")
+	}
+	if req.method == "GET" && index(req.path, "/v1/snapshots/") == 0 {
+		// colony volume snapshot-copy: VOL@SNAP.sha answers the sha256, .data streams it
+		rest := param(path_of(req.path), "/v1/snapshots/")
+		dot := last_index(rest, ".")
+		nm := substr(rest, 0, dot)
+		vs := split(nm, "@")
+		if dot <= 0 || len(vs) != 2 || !valid_name(vs[0]) || !valid_name(vs[1]) {
+			return jerr("400 Bad Request", "bad snapshot name")
+		}
+		sf := snap_file(vs[0], vs[1])
+		if file_size(sf) < 0 {
+			return jerr("404 Not Found", "no snapshot "+nm+" on this node")
+		}
+		if substr(rest, dot+1, len(rest)) == "sha" {
+			kind := "tar"
+			if has_suffix(sf, ".img") {
+				kind = "img"
+			}
+			return ok_json("{\"kind\":\"" + kind + "\",\"sha256\":" + json_quote(trim(read_file(sf+".sha256"))) + "}")
+		}
+		return stream_response("200 OK", "application/octet-stream", func(conn) {
+			off := 0
+			for {
+				b := read_file_at(sf, off, 1048576)
+				if len(b) == 0 || write_bytes(conn, b) < 0 {
+					break
+				}
+				off = off + len(b)
+			}
+		})
 	}
 	if req.method == "GET" && index(req.path, "/v1/volumes/") == 0 {
 		// colony volume move: NAME.sha packs it (tar, or the disk image as is)
@@ -1494,8 +1560,36 @@ func snap_queue(vol, sop, req) (r) {
 	}
 	if sop == "restore" {
 		us := vol_users(expand_on(load_pods_in(sdir()+"/pods"), daemon_nodes()), vol)
+		hn := parse(read_file(sdir()+"/nodes/"+holder+".json"), NodeStatus{})
+		// the holder is lost: its pods cannot be running there; the scheduler
+		// holds them until the restore is done
+		if len(us) > 0 && query(req, "node") != "" && !node_live(hn, now_ms()) {
+			us = []string{}
+		}
 		if len(us) > 0 {
 			return jerr("409 Conflict", "volume "+vol+" is used by "+join(us, ", ")+": delete or scale those pods to 0 first")
+		}
+		to := query(req, "node")
+		if to != "" && to != holder {
+			// restore elsewhere (disaster recovery): the target must hold the snapshot
+			has_it := false
+			for _, n := range load_nodes() {
+				if n.name == to && node_live(n, now_ms()) {
+					for _, e := range n.snaps {
+						if has_prefix(e, vol+"@"+snap+"=") {
+							has_it = true
+						}
+					}
+				}
+			}
+			if !has_it {
+				return jerr("409 Conflict", "node "+to+" is not Ready or has no snapshot "+vol+"@"+snap+" (colony volume snapshot-copy first)")
+			}
+			durable_write(sdir()+"/volumes/"+vol, to)
+			mkdir(sdir() + "/vdelete")
+			write_file(sdir()+"/vdelete/"+vol+"@"+holder, str(now_ms()))
+			emit_event(sdir(), "Warning", "VolumeRebound", vol, "restoring "+snap+" on "+to+"; the copy on "+holder+" is removed when it reports")
+			holder = to
 		}
 	}
 	op := map_op(sop)
@@ -1532,4 +1626,31 @@ func snapshots_json(vol) (r) {
 		}
 	}
 	return out + "]"
+}
+
+func snap_copy_queue(vol, snap, to) (r) {
+	if !valid_name(vol) || !valid_name(snap) || !valid_name(to) {
+		return jerr("400 Bad Request", "needs volume, ?name=SNAP and ?to=NODE")
+	}
+	tl := false
+	src := ""
+	for _, n := range load_nodes() {
+		if n.name == to && node_live(n, now_ms()) {
+			tl = true
+		}
+		for _, e := range n.snaps {
+			if has_prefix(e, vol+"@"+snap+"=") && n.name != to {
+				src = n.name
+			}
+		}
+	}
+	if !tl {
+		return jerr("400 Bad Request", "node "+to+" is not Ready")
+	}
+	if src == "" {
+		return jerr("404 Not Found", "no other node reports snapshot "+vol+"@"+snap)
+	}
+	mkdir(sdir() + "/vsnap")
+	durable_write(sdir()+"/vsnap/copy."+vol+"@"+snap, to)
+	return ok_json("{\"ok\":true,\"queued\":\"copy\",\"snapshot\":" + json_quote(vol+"@"+snap) + ",\"from\":" + json_quote(src) + ",\"to\":" + json_quote(to) + "}")
 }

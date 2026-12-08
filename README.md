@@ -379,8 +379,14 @@ colony volume snapshot-delete data --name before-upgrade
   pod uses the volume.
 - In a cluster the server queues the operation for the holding node and
   emits `SnapshotDone` or `SnapshotFailed`.
-- Snapshots stay on that node: they do not follow `volume move`, and they are
-  not off-node backups.
+- `colony volume snapshot-copy data --name S --to n2` copies a snapshot to
+  another node (sha256-checked).
+- If the holding node is lost, `colony volume restore data --from S --node
+  n2` rebinds the volume to n2 and restores it there. The volume's pods are
+  held until the restore is done, then start on n2. When the lost node comes
+  back, its stale copy is removed. `tests/snapcopy.sh` runs this case.
+- Snapshots don't follow `volume move`. Without `snapshot-copy`, a snapshot
+  lives only on the node that took it.
 
 **Sub-directories and scratch space:**
 - `"volumes":["data/conf/app:/conf"]` mounts one sub-directory of a volume

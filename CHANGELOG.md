@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Disaster recovery for volumes: `volume snapshot-copy --to NODE` and
+  `volume restore --from S --node NODE` (rebinds, holds the pods until the
+  restore is done; a returning old holder drops its stale copy).
+- Fix: instances no longer inherit the node's listening sockets. A jail that
+  outlived its node kept the node API port bound, so a restarted node could
+  not listen.
 - Ingress over HTTPS: `--ingress-tls-port --ingress-cert --ingress-key` on
   agent and node; the app sees `X-Forwarded-Proto: https` and the real
   client address.
