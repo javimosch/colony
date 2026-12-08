@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- kubectl writes: `create`, `apply` (client-side and `--server-side`),
+  `replace` and `delete` for Deployments, StatefulSets, DaemonSets, Jobs,
+  CronJobs, ConfigMaps and Secrets. `apply -f` and `convert -f` also take
+  Kubernetes JSON.
 - A read-only Kubernetes API (core v1 pods, nodes, namespaces) and
   `colony kubeconfig [--ca PEM]`, for `kubectl get` (server-side Tables,
   checked with kubectl v1.37.3 over https). Scoped tokens are honoured.

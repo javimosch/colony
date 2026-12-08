@@ -169,9 +169,15 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
 - The server answers the core `v1` Kubernetes API for pods, nodes and
   namespaces: `get`, `list` and `get NAME`.
 - A scoped token (`colony access`) sees only its namespace's pods.
-- Writes return 405: change things with `colony apply -f`. There is no
-  `watch`, and no `apps` or `batch` groups, so `kubectl get deployments`
-  is not available.
+- Writes: `kubectl create`, `apply` (client-side and `--server-side`),
+  `replace` and `delete` work for Deployments, StatefulSets, DaemonSets,
+  Jobs, CronJobs, ConfigMaps and Secrets. Each object goes through the same
+  conversion as `colony apply -f`, then through colony's own checks: spec
+  validation, quotas and scoped tokens.
+- A workload's ConfigMap and Secret references resolve against the objects
+  already stored in its namespace.
+- Partial patches (`kubectl patch`, `kubectl scale`) return 415. Pods
+  themselves are read-only. There is no `watch`.
 
 ## From Kubernetes YAML
 

@@ -568,6 +568,9 @@ func main() {
 		if ytext == "" {
 			die(92, "not_found", "cannot read "+cf+" (or it is empty)", "")
 		}
+		if index(trim(ytext), "{") == 0 {
+			ytext = json_to_yaml(ytext)
+		}
 		ws := false
 		for _, x := range a {
 			if x == "--with-secrets" {
@@ -1020,8 +1023,12 @@ func apply_yaml(text, del, remote, kernel) (r) {
 	if trim(text) == "" {
 		die(92, "not_found", "the YAML input is empty", "colony apply -f app.yaml")
 	}
-	if index(trim(text), "{") == 0 {
+	if index(trim(text), "{") == 0 && json_field(text, ".kind") == "" {
 		die(85, "invalid_spec", "this is JSON: name it .json, or pipe it with a file name", "colony apply -f pod.json")
+	}
+	if index(trim(text), "{") == 0 {
+		// a Kubernetes object as JSON (kubectl -o json)
+		text = json_to_yaml(text)
 	}
 	cout := convert_yaml(text, true, kernel)
 	if has_prefix(cout, "!") {

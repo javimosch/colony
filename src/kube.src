@@ -189,6 +189,14 @@ func kube_res(name, kind, short, namespaced) (r) {
 }
 
 func kube_handle(req, scoped) (r) {
+	wp := path_of(req.path)
+	if has_suffix(wp, "/") && len(wp) > 1 {
+		wp = substr(wp, 0, len(wp)-1)
+	}
+	wr := kube_write_route(req, scoped, wp)
+	if wr.status != "" {
+		return wr
+	}
 	if req.method != "GET" {
 		if index(path_of(req.path), "/api") == 0 {
 			return kube_status(405, "Method Not Allowed", "colony's Kubernetes API is read-only; use colony apply -f")
@@ -206,14 +214,20 @@ func kube_handle(req, scoped) (r) {
 		return ok_json("{\"kind\":\"APIVersions\",\"versions\":[\"v1\"],\"serverAddressByClientCIDRs\":[{\"clientCIDR\":\"0.0.0.0/0\",\"serverAddress\":\"\"}]}")
 	}
 	if pth == "/apis" {
-		return ok_json("{\"kind\":\"APIGroupList\",\"apiVersion\":\"v1\",\"groups\":[]}")
+		return ok_json("{\"kind\":\"APIGroupList\",\"apiVersion\":\"v1\",\"groups\":[{\"name\":\"apps\",\"versions\":[{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}},{\"name\":\"batch\",\"versions\":[{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}}]}")
+	}
+	if pth == "/apis/apps/v1" {
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"apps/v1\",\"resources\":[" + kube_wres("deployments", "Deployment", "deploy") + "," + kube_wres("statefulsets", "StatefulSet", "sts") + "," + kube_wres("daemonsets", "DaemonSet", "ds") + "]}")
+	}
+	if pth == "/apis/batch/v1" {
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"batch/v1\",\"resources\":[" + kube_wres("jobs", "Job", "job") + "," + kube_wres("cronjobs", "CronJob", "cj") + "]}")
 	}
 	if pth == "/api/v1" {
-		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"v1\",\"resources\":[" + kube_res("pods", "Pod", "po", true) + "," + kube_res("nodes", "Node", "no", false) + "," + kube_res("namespaces", "Namespace", "ns", false) + "]}")
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"v1\",\"resources\":[" + kube_res("pods", "Pod", "po", true) + "," + kube_res("nodes", "Node", "no", false) + "," + kube_res("namespaces", "Namespace", "ns", false) + "," + kube_wres("configmaps", "ConfigMap", "cm") + "," + kube_wres("secrets", "Secret", "secret") + "]}")
 	}
 	if index(pth, "/api/v1/") != 0 {
 		if index(pth, "/apis/") == 0 {
-			return kube_status(404, "Not Found", "colony serves only the core v1 group (pods, nodes, namespaces)")
+			return kube_status(404, "Not Found", "colony serves core v1, apps/v1 and batch/v1")
 		}
 		return response("", "", "")
 	}
@@ -308,4 +322,393 @@ func kube_handle(req, scoped) (r) {
 		return kube_status(404, "Not Found", "namespaces \""+parts[1]+"\" not found")
 	}
 	return kube_status(404, "Not Found", "colony serves pods, nodes and namespaces (read-only)")
+}
+
+// ---- JSON -> block YAML, so kubectl's JSON bodies go through convert_yaml ----
+
+func jy_ws(b, i) (r) {
+	for i < len(b) && (byte_at(b, i) == 32 || byte_at(b, i) == 10 || byte_at(b, i) == 13 || byte_at(b, i) == 9) {
+		i = i + 1
+	}
+	return i
+}
+
+// the end of the scalar (string, number, true/false/null) starting at i
+func jy_scalar_end(b, i) (r) {
+	if byte_at(b, i) == 34 {
+		j := i + 1
+		for j < len(b) && byte_at(b, j) != 34 {
+			if byte_at(b, j) == 92 {
+				j = j + 1
+			}
+			j = j + 1
+		}
+		return j + 1
+	}
+	j := i
+	for j < len(b) && byte_at(b, j) != 44 && byte_at(b, j) != 125 && byte_at(b, j) != 93 && byte_at(b, j) != 32 && byte_at(b, j) != 10 && byte_at(b, j) != 13 && byte_at(b, j) != 9 {
+		j = j + 1
+	}
+	return j
+}
+
+func jy_pad(n) (r) {
+	r = ""
+	k := 0
+	for k < n {
+		r = r + " "
+		k = k + 1
+	}
+}
+
+// emit the value at i, indented by ind; returns (yaml lines, next index, inline)
+// inline != "" means a scalar or empty collection to put after "key: "
+func jy_value(s, b, i, ind) (out, nx, inline) {
+	i = jy_ws(b, i)
+	out = ""
+	inline = ""
+	if byte_at(b, i) == 123 {
+		j := jy_ws(b, i+1)
+		if byte_at(b, j) == 125 {
+			return "", j + 1, "{}"
+		}
+		for {
+			j = jy_ws(b, j)
+			ke := jy_scalar_end(b, j)
+			key := substr(s, j, ke)
+			j = jy_ws(b, ke)
+			j = jy_ws(b, j+1)
+			sub, nj, il := jy_value(s, b, j, ind+2)
+			if il != "" {
+				out = out + jy_pad(ind) + key + ": " + il + "\n"
+			} else {
+				out = out + jy_pad(ind) + key + ":\n" + sub
+			}
+			j = jy_ws(b, nj)
+			if byte_at(b, j) == 44 {
+				j = j + 1
+			} else {
+				return out, j + 1, ""
+			}
+		}
+	}
+	if byte_at(b, i) == 91 {
+		j := jy_ws(b, i+1)
+		if byte_at(b, j) == 93 {
+			return "", j + 1, "[]"
+		}
+		for {
+			sub, nj, il := jy_value(s, b, j, ind+2)
+			if il != "" {
+				out = out + jy_pad(ind) + "- " + il + "\n"
+			} else {
+				// the item's first line takes the dash
+				out = out + jy_pad(ind) + "- " + substr(sub, ind+2, len(sub))
+			}
+			j = jy_ws(b, nj)
+			if byte_at(b, j) == 44 {
+				j = jy_ws(b, j+1)
+			} else {
+				return out, j + 1, ""
+			}
+		}
+	}
+	e := jy_scalar_end(b, i)
+	return "", e, substr(s, i, e)
+}
+
+func json_to_yaml(s) (r) {
+	if !json_valid(s) || index(trim(s), "{") != 0 {
+		return ""
+	}
+	out, _, _ := jy_value(s, bytes(s), 0, 0)
+	return out
+}
+
+// ---- Writes: workloads, ConfigMaps and Secrets as Kubernetes objects ----
+// The object is kept as sent (sdir/kobj/RES.NS.NAME.json) and converted with
+// convert_yaml; each resulting pod, config and secret goes through colony's
+// own handlers (handle), so validation, quotas and scoped tokens still apply.
+
+func kube_kind(group, res) (r) {
+	if group == "" && res == "configmaps" {
+		return "ConfigMap"
+	}
+	if group == "" && res == "secrets" {
+		return "Secret"
+	}
+	if group == "apps" && res == "deployments" {
+		return "Deployment"
+	}
+	if group == "apps" && res == "statefulsets" {
+		return "StatefulSet"
+	}
+	if group == "apps" && res == "daemonsets" {
+		return "DaemonSet"
+	}
+	if group == "batch" && res == "jobs" {
+		return "Job"
+	}
+	if group == "batch" && res == "cronjobs" {
+		return "CronJob"
+	}
+	return ""
+}
+
+func kube_wres(name, kind, short) (r) {
+	return "{\"name\":\"" + name + "\",\"singularName\":\"" + to_lower(kind) + "\",\"namespaced\":true,\"kind\":\"" + kind + "\",\"verbs\":[\"create\",\"delete\",\"get\",\"list\",\"patch\",\"update\"],\"shortNames\":[\"" + short + "\"]}"
+}
+
+func kube_obj_file(res, ns, name) (r) {
+	return sdir() + "/kobj/" + res + "." + ns + "." + name + ".json"
+}
+
+// put a field right after "metadata":{ when the object lacks it
+func kube_meta_add(obj, field, value) (r) {
+	if json_field(obj, ".metadata."+field) != "" {
+		return obj
+	}
+	m := index(obj, "\"metadata\"")
+	if m < 0 {
+		return obj
+	}
+	b := m + index(substr(obj, m, len(obj)), "{")
+	rest := trim(substr(obj, b+1, len(obj)))
+	sep := ","
+	if index(rest, "}") == 0 {
+		sep = ""
+	}
+	return substr(obj, 0, b+1) + "\"" + field + "\":" + json_quote(value) + sep + substr(obj, b+1, len(obj))
+}
+
+// the full object out of a client-side kubectl apply patch: kubectl puts it
+// in the last-applied annotation, a JSON string
+func kube_last_applied(body) (r) {
+	k := "\"kubectl.kubernetes.io/last-applied-configuration\""
+	i := index(body, k)
+	if i < 0 {
+		return ""
+	}
+	rest := substr(body, i+len(k), len(body))
+	q := index(rest, "\"")
+	if q < 0 {
+		return ""
+	}
+	b := bytes(rest)
+	e := q + 1
+	for e < len(b) && byte_at(b, e) != 34 {
+		if byte_at(b, e) == 92 {
+			e = e + 1
+		}
+		e = e + 1
+	}
+	return trim(json_unquote(substr(rest, q, e+1)))
+}
+
+func kube_sub(req, method, path, body) (r) {
+	sub := Request{method: method, path: path, body: body, headers: req.headers, remote: req.remote}
+	return handle(sub)
+}
+
+func kube_fail(resp, what) (r) {
+	code := parse_int(substr(resp.status, 0, 3))
+	msg := json_field(resp.body, ".error.message")
+	if msg == "" {
+		msg = resp.body
+	}
+	return kube_status(code, substr(resp.status, 4, len(resp.status)), what+": "+msg)
+}
+
+// apply (or with del, remove) what the object converts to
+func kube_apply(req, obj, del) (r) {
+	// configs and secrets: the object's own; pods: converted together with the
+	// namespace's stored ConfigMaps and Secrets, so their references resolve
+	cout := convert_yaml(json_to_yaml(obj), true, "")
+	if has_prefix(cout, "!") {
+		return kube_status(422, "Unprocessable Entity", substr(cout, 1, len(cout)))
+	}
+	ns := json_field(obj, ".metadata.namespace")
+	if ns == "" {
+		ns = "default"
+	}
+	kd := json_field(obj, ".kind")
+	pods := json_items(cout, ".pods")
+	if kd != "ConfigMap" && kd != "Secret" && len(pods) > 0 {
+		all := json_to_yaml(obj)
+		for _, f := range sort(list_dir(sdir() + "/kobj")) {
+			if has_prefix(f, "configmaps."+ns+".") || has_prefix(f, "secrets."+ns+".") {
+				all = all + "---\n" + json_to_yaml(read_file(sdir()+"/kobj/"+f))
+			}
+		}
+		call := convert_yaml(all, true, "")
+		if !has_prefix(call, "!") {
+			pods = json_items(call, ".pods")
+		}
+	}
+	if !del {
+		for _, pr := range pods {
+			why := check_pod(pr)
+			if why != "" {
+				return kube_status(422, "Unprocessable Entity", json_field(pr, ".name")+": "+why)
+			}
+		}
+	}
+	for _, cr := range json_items(cout, ".configs") {
+		m := "PUT"
+		if del {
+			m = "DELETE"
+		}
+		res := kube_sub(req, m, "/v1/configs/"+json_field(cr, ".name"), json_field(cr, ".value"))
+		if index(res.status, "2") != 0 && !del {
+			return kube_fail(res, "config "+json_field(cr, ".name"))
+		}
+	}
+	for _, sr := range json_items(cout, ".secrets") {
+		if del {
+			_ = kube_sub(req, "DELETE", "/v1/secrets/"+json_field(sr, ".name"), "")
+		} else if json_field(sr, ".value") != "" {
+			res := kube_sub(req, "PUT", "/v1/secrets/"+json_field(sr, ".name"), json_field(sr, ".value"))
+			if index(res.status, "2") != 0 {
+				return kube_fail(res, "secret "+json_field(sr, ".name"))
+			}
+		}
+	}
+	for _, pr := range pods {
+		if del {
+			_ = kube_sub(req, "DELETE", "/v1/pods/"+json_field(pr, ".name"), "")
+		} else {
+			res := kube_sub(req, "PUT", "/v1/pods", pr)
+			if index(res.status, "2") != 0 {
+				return kube_fail(res, "pod "+json_field(pr, ".name"))
+			}
+		}
+	}
+	return response("", "", "")
+}
+
+func kube_objects(group, res, ns, req, scoped, path) (r) {
+	kind := kube_kind(group, res)
+	ver := "v1"
+	if group != "" {
+		ver = group + "/v1"
+	}
+	parts := split(path, "/")
+	name := ""
+	if len(parts) >= 4 {
+		name = parts[3]
+	}
+	if scoped != "" && ns != scoped {
+		return kube_status(403, "Forbidden", "this token sees only namespace "+scoped)
+	}
+	if ns != "" && !valid_name(ns) || name != "" && !valid_name(name) {
+		return kube_status(400, "Bad Request", "bad namespace or name")
+	}
+	if req.method == "GET" && name == "" {
+		items := []string{}
+		for _, f := range sort(list_dir(sdir() + "/kobj")) {
+			if has_prefix(f, res+".") && (ns == "" || has_prefix(f, res+"."+ns+".")) {
+				items = append(items, read_file(sdir()+"/kobj/"+f))
+			}
+		}
+		return ok_json("{\"kind\":\"" + kind + "List\",\"apiVersion\":\"" + ver + "\",\"metadata\":{\"resourceVersion\":\"" + str(now_ms()) + "\"},\"items\":[" + join(items, ",") + "]}")
+	}
+	f := kube_obj_file(res, ns, name)
+	if req.method == "GET" {
+		if file_size(f) <= 0 {
+			return kube_status(404, "Not Found", res+" \""+name+"\" not found")
+		}
+		return ok_json(read_file(f))
+	}
+	if req.method == "DELETE" {
+		if file_size(f) <= 0 {
+			return kube_status(404, "Not Found", res+" \""+name+"\" not found")
+		}
+		bad := kube_apply(req, read_file(f), true)
+		if bad.status != "" {
+			return bad
+		}
+		remove(f)
+		return ok_json("{\"kind\":\"Status\",\"apiVersion\":\"v1\",\"metadata\":{},\"status\":\"Success\",\"details\":{\"name\":" + json_quote(name) + ",\"kind\":\"" + res + "\"}}")
+	}
+	obj := req.body
+	if req.method == "PATCH" {
+		ct := header(req, "Content-Type")
+		if contains(ct, "apply-patch") {
+			obj = req.body
+		} else {
+			obj = kube_last_applied(req.body)
+			if obj == "" {
+				return kube_status(415, "Unsupported Media Type", "colony takes whole objects: kubectl apply, kubectl apply --server-side or kubectl replace; not partial patches")
+			}
+		}
+	}
+	if !json_valid(obj) || json_field(obj, ".kind") != kind {
+		return kube_status(400, "Bad Request", "the body must be a "+kind+" object as JSON")
+	}
+	on := json_field(obj, ".metadata.name")
+	if req.method == "POST" {
+		name = on
+		f = kube_obj_file(res, ns, name)
+	}
+	if !valid_name(on) || on != name {
+		return kube_status(400, "Bad Request", "metadata.name must be "+name+" ([a-z0-9-]{1,48})")
+	}
+	if json_field(obj, ".metadata.namespace") != "" && json_field(obj, ".metadata.namespace") != ns {
+		return kube_status(400, "Bad Request", "metadata.namespace does not match the path ("+ns+")")
+	}
+	exists := file_size(f) > 0
+	if req.method == "POST" && exists {
+		return kube_status(409, "Conflict", res+" \""+name+"\" already exists")
+	}
+	if req.method == "PUT" && !exists {
+		return kube_status(404, "Not Found", res+" \""+name+"\" not found")
+	}
+	if ns != "default" {
+		obj = kube_meta_add(obj, "namespace", ns)
+	}
+	if exists {
+		obj = kube_meta_add(obj, "creationTimestamp", json_field(read_file(f), ".metadata.creationTimestamp"))
+	} else {
+		_, now, _ := exec("date -u +%Y-%m-%dT%H:%M:%SZ")
+		obj = kube_meta_add(obj, "creationTimestamp", trim(now))
+	}
+	obj = kube_meta_add(obj, "uid", ns+"."+res+"."+name)
+	bad := kube_apply(req, obj, false)
+	if bad.status != "" {
+		return bad
+	}
+	mkdir(sdir() + "/kobj")
+	durable_write(f, obj)
+	if req.method == "POST" || !exists {
+		return response("201 Created", "application/json", obj)
+	}
+	return ok_json(obj)
+}
+
+// route a write-capable path; status "" when it is not one
+func kube_write_route(req, scoped, pth) (r) {
+	group := ""
+	rest := ""
+	if index(pth, "/api/v1/") == 0 {
+		rest = substr(pth, 8, len(pth))
+	} else if index(pth, "/apis/apps/v1/") == 0 {
+		group = "apps"
+		rest = substr(pth, 14, len(pth))
+	} else if index(pth, "/apis/batch/v1/") == 0 {
+		group = "batch"
+		rest = substr(pth, 15, len(pth))
+	} else {
+		return response("", "", "")
+	}
+	parts := split(rest, "/")
+	if parts[0] == "namespaces" && len(parts) >= 3 && len(parts) <= 4 && kube_kind(group, parts[2]) != "" {
+		return kube_objects(group, parts[2], parts[1], req, scoped, rest)
+	}
+	if len(parts) == 1 && kube_kind(group, parts[0]) != "" && req.method == "GET" {
+		if scoped != "" {
+			return kube_objects(group, parts[0], scoped, req, scoped, "namespaces/"+scoped+"/"+parts[0])
+		}
+		return kube_objects(group, parts[0], "", req, scoped, "x/x/"+parts[0])
+	}
+	return response("", "", "")
 }

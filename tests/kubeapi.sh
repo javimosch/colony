@@ -22,7 +22,7 @@ k() { curl -s -m 3 -H "Authorization: Bearer ${2:-$COLONY_TOKEN}" "$COLONY_SERVE
 j() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 waitfor '[ "$(k /api/v1/pods | j "sum(p[\"status\"][\"phase\"]==\"Running\" for p in d[\"items\"])")" = 2 ]' || ko "pods up"
 [ "$(k /version | j 'd["gitVersion"]')" = v1.30.0-colony ] && [ "$(k /api | j 'd["versions"]')" = "['v1']" ] && ok "/version and /api discovery" || ko "discovery"
-[ "$(k /api/v1 | j '",".join(sorted(r["name"] for r in d["resources"]))')" = "namespaces,nodes,pods" ] && ok "/api/v1 lists pods, nodes, namespaces" || ko "resources"
+[ "$(k /api/v1 | j '",".join(sorted(r["name"] for r in d["resources"]))')" = "configmaps,namespaces,nodes,pods,secrets" ] && ok "/api/v1 lists pods, nodes, namespaces, configmaps, secrets" || ko "resources"
 [ "$(k /api/v1/nodes | j 'd["kind"]+" "+d["items"][0]["metadata"]["name"]+" "+d["items"][0]["status"]["conditions"][0]["status"]')" = "NodeList n1 True" ] && ok "nodes: n1 Ready" || ko "nodes: $(k /api/v1/nodes)"
 [ "$(k /api/v1/pods | j 'len(d["items"])')" = 3 ] && ok "all pods across namespaces" || ko "pods: $(k /api/v1/pods)"
 waitfor '[ "$(k /api/v1/namespaces/team-a/pods | j "d[\"items\"][0][\"status\"][\"phase\"]")" = Failed ]' && [ "$(k /api/v1/namespaces/team-a/pods | j 'd["items"][0]["status"]["containerStatuses"][0]["state"]["terminated"]["exitCode"]')" = 3 ] && ok "per namespace; a failed job shows phase Failed, exit code 3" || ko "team-a: $(k /api/v1/namespaces/team-a/pods)"
