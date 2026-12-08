@@ -16,7 +16,7 @@ still no Kubernetes API. Converted pods usually need small changes:
 - **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
 - **Sidecars:** each sidecar becomes its own pod.
 
-## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% now
+## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% at v1.8.0
 
 | Kubernetes feature | colony at v1.5.0 (v1.3.0 value in brackets where it changed) | Coverage |
 |---|---|---|
@@ -43,7 +43,7 @@ about 55%. In v1.6.0, private registries and up to four volumes per image
 pod raised the images and volumes rows. The overall estimate is about 57%:
 two rows are a small part of the whole. In v1.7.0, startup probes and cpu
 requests (scheduled, and capped where the host allows) raised the probes and
-limits rows: about 59%. After v1.7.0, `kind: stateful` and `kind: daemon`
+limits rows: about 59%. In v1.8.0, `kind: stateful` and `kind: daemon`
 took the StatefulSet and DaemonSet rows to about 70% each: about 65%.
 
 ## What the examples show
@@ -86,7 +86,7 @@ Roughly by impact:
 - **High availability:** one control-plane server; no namespaces and no RBAC.
 - **Workload details:** per-replica DNS names and partitioned rollouts for
   stateful pods; tolerations for daemons. (StatefulSet and DaemonSet modes
-  are done after v1.7.0; CPU requests and a startup probe in v1.7.0; a cpu
+  are done in v1.8.0; CPU requests and a startup probe in v1.7.0; a cpu
   cap needs the cgroup cpu controller delegated on the node.)
 
 Private registries and up to four volumes per image pod are done in v1.6.0.

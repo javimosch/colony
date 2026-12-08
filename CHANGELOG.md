@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.8.0 (2026-12-08) — StatefulSet and DaemonSet modes
 
 - `kind: stateful` (StatefulSet): ordered start, a volume per replica,
   per-replica addresses in `/colony/services.env`.
