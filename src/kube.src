@@ -27,7 +27,11 @@ func kube_age(ts) (r) {
 	if t <= 0 {
 		return "<unknown>"
 	}
-	d := now_ms()/1000 - t
+	return kube_age_ms(t * 1000)
+}
+
+func kube_age_ms(ms) (r) {
+	d := (now_ms() - ms) / 1000
 	if d < 0 {
 		d = 0
 	}
@@ -253,7 +257,7 @@ func kube_handle(req, scoped) (r) {
 		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"batch/v1\",\"resources\":[" + kube_wres("jobs", "Job", "job") + "," + kube_wres("cronjobs", "CronJob", "cj") + "]}")
 	}
 	if pth == "/api/v1" {
-		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"v1\",\"resources\":[" + kube_res("pods", "Pod", "po", true) + "," + kube_res("nodes", "Node", "no", false) + "," + kube_res("namespaces", "Namespace", "ns", false) + "," + kube_wres("configmaps", "ConfigMap", "cm") + "," + kube_wres("secrets", "Secret", "secret") + "]}")
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"v1\",\"resources\":[" + kube_res("pods", "Pod", "po", true) + "," + kube_res("nodes", "Node", "no", false) + "," + kube_res("namespaces", "Namespace", "ns", false) + "," + kube_res("events", "Event", "ev", true) + "," + kube_wres("configmaps", "ConfigMap", "cm") + "," + kube_wres("secrets", "Secret", "secret") + "]}")
 	}
 	if index(pth, "/api/v1/") != 0 {
 		if index(pth, "/apis/") == 0 {
@@ -280,6 +284,15 @@ func kube_handle(req, scoped) (r) {
 		return kube_logs(req, parts[1], parts[3])
 	}
 	sel := query(req, "labelSelector")
+	if parts[0] == "events" && len(parts) == 1 {
+		return kube_events_resp(req, scoped)
+	}
+	if parts[0] == "namespaces" && len(parts) == 3 && parts[2] == "events" {
+		if scoped != "" && parts[1] != scoped {
+			return kube_status(403, "Forbidden", "this token sees only namespace "+scoped)
+		}
+		return kube_events_resp(req, parts[1])
+	}
 	if parts[0] == "pods" && len(parts) == 1 {
 		if tb {
 			return kube_table(podcols, kube_pods_sel(scoped, "", true, sel))
@@ -637,10 +650,23 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 	}
 	if req.method == "GET" && name == "" {
 		items := []string{}
+		fn := kube_fsel_name(req)
 		for _, f := range sort(list_dir(sdir() + "/kobj")) {
-			if has_prefix(f, res+".") && (ns == "" || has_prefix(f, res+"."+ns+".")) {
-				items = append(items, read_file(sdir()+"/kobj/"+f))
+			if has_prefix(f, res+".") && (ns == "" || has_prefix(f, res+"."+ns+".")) && (fn == "" || has_suffix(f, "."+fn+".json")) {
+				items = append(items, kube_with_status(res, read_file(sdir()+"/kobj/"+f)))
 			}
+		}
+		if kube_wants_table(req) && (res == "deployments" || res == "statefulsets") {
+			rows := []string{}
+			for _, o := range items {
+				want := json_field(o, ".spec.replicas")
+				if want == "" {
+					want = "1"
+				}
+				ts := json_field(o, ".metadata.creationTimestamp")
+				rows = append(rows, kube_row([]string{json_quote(json_field(o, ".metadata.name")), json_quote(json_field(o, ".status.readyReplicas") + "/" + want), json_field(o, ".status.updatedReplicas"), json_field(o, ".status.availableReplicas"), json_quote(kube_age(ts))}, json_field(o, ".metadata.name"), json_field(o, ".metadata.namespace"), ts))
+			}
+			return kube_table([]string{kube_col("Name", "string"), kube_col("Ready", "string"), kube_col("Up-to-date", "integer"), kube_col("Available", "integer"), kube_col("Age", "string")}, rows)
 		}
 		return ok_json("{\"kind\":\"" + kind + "List\",\"apiVersion\":\"" + ver + "\",\"metadata\":{\"resourceVersion\":\"" + str(now_ms()) + "\"},\"items\":[" + join(items, ",") + "]}")
 	}
@@ -649,7 +675,7 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 		if file_size(f) <= 0 {
 			return kube_status(404, "Not Found", res+" \""+name+"\" not found")
 		}
-		return ok_json(read_file(f))
+		return ok_json(kube_with_status(res, read_file(f)))
 	}
 	if req.method == "DELETE" {
 		if file_size(f) <= 0 {
@@ -700,6 +726,11 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 		obj = kube_meta_add(obj, "creationTimestamp", trim(now))
 	}
 	obj = kube_meta_add(obj, "uid", ns+"."+res+"."+name)
+	gen := 1
+	if exists {
+		gen = parse_int(json_field(read_file(f), ".metadata.generation")) + 1
+	}
+	obj = jp_merge(obj, "{\"status\":null,\"metadata\":{\"generation\":"+str(gen)+"}}", false)
 	bad := kube_apply(req, obj, false)
 	if bad.status != "" {
 		return bad
@@ -775,7 +806,7 @@ func kube_scale(group, res, ns, name, req, scoped) (r) {
 	if nsc == "" || json_field(nsc, ".spec.replicas") != str(n) || n < 0 {
 		return kube_status(422, "Unprocessable Entity", "spec.replicas must be a whole number >= 0")
 	}
-	obj := jp_merge(cur, "{\"spec\":{\"replicas\":"+str(n)+"}}", false)
+	obj := jp_merge(cur, "{\"spec\":{\"replicas\":"+str(n)+"},\"metadata\":{\"generation\":"+str(parse_int(json_field(cur, ".metadata.generation"))+1)+"}}", false)
 	bad := kube_apply(req, obj, false)
 	if bad.status != "" {
 		return bad
@@ -895,6 +926,10 @@ func kube_logs(req, ns, name) (r) {
 
 // "key\tcompare\temit" lines for what is watched
 func kube_snap(group, res, ns, tb) (r) {
+	return kube_snap_n(group, res, ns, tb, "")
+}
+
+func kube_snap_n(group, res, ns, tb, fname) (r) {
 	r = []string{}
 	if group == "" && res == "pods" {
 		pods := load_pods_in(sdir() + "/pods")
@@ -928,8 +963,8 @@ func kube_snap(group, res, ns, tb) (r) {
 		return r
 	}
 	for _, f := range sort(list_dir(sdir() + "/kobj")) {
-		if has_prefix(f, res+".") && (ns == "" || has_prefix(f, res+"."+ns+".")) {
-			o := replace(read_file(sdir()+"/kobj/"+f), "\n", " ")
+		if has_prefix(f, res+".") && (ns == "" || has_prefix(f, res+"."+ns+".")) && (fname == "" || has_suffix(f, "."+fname+".json")) {
+			o := replace(kube_with_status(res, read_file(sdir()+"/kobj/"+f)), "\n", " ")
 			r = append(r, f+"\t"+o+"\t"+o)
 		}
 	}
@@ -955,7 +990,7 @@ func kube_watch(req, group, res, ns) (r) {
 		for now_ms()-start < limit*1000 {
 			cur := make(map[string]string)
 			emit := make(map[string]string)
-			for _, l := range kube_snap(group, res, ns, tb) {
+			for _, l := range kube_snap_n(group, res, ns, tb, kube_fsel_name(req)) {
 				t1 := index(l, "\t")
 				rest := substr(l, t1+1, len(l))
 				t2 := index(rest, "\t")
@@ -994,4 +1029,172 @@ func kube_watch(req, group, res, ns) (r) {
 func kube_watching(req) (r) {
 	w := query(req, "watch")
 	return w == "true" || w == "1"
+}
+
+// ---- Events (kubectl get events, the events in kubectl describe) ----
+
+// ms since the epoch -> RFC 3339 UTC (civil-from-days)
+func kube_ts(ms) (r) {
+	t := ms / 1000
+	d := t / 86400
+	sec := t % 86400
+	z := d + 719468
+	era := z / 146097
+	doe := z - era*146097
+	yoe := (doe - doe/1460 + doe/36524 - doe/146096) / 365
+	y := yoe + era*400
+	doy := doe - (365*yoe + yoe/4 - yoe/100)
+	mp := (5*doy + 2) / 153
+	dd := doy - (153*mp+2)/5 + 1
+	m := mp + 3
+	if mp >= 10 {
+		m = mp - 9
+	}
+	if m <= 2 {
+		y = y + 1
+	}
+	return str(y) + "-" + kube_2(m) + "-" + kube_2(dd) + "T" + kube_2(sec/3600) + ":" + kube_2(sec%3600/60) + ":" + kube_2(sec%60) + "Z"
+}
+
+func kube_2(n) (r) {
+	if n < 10 {
+		return "0" + str(n)
+	}
+	return str(n)
+}
+
+// "kind\tnamespace" for an event's object name
+func kube_ev_obj(obj, insts, pods, nodes) (r) {
+	if has(insts, obj) {
+		return "Pod\t" + insts[obj]
+	}
+	if has(pods, obj) {
+		return "Deployment\t" + pods[obj]
+	}
+	if has(nodes, obj) {
+		return "Node\t"
+	}
+	return "Volume\tdefault"
+}
+
+// events as Kubernetes objects; fsel: involvedObject.{name,namespace,kind,uid}=v,...
+func kube_events(ns, fsel, tb) (r) {
+	pods := make(map[string]string)
+	podl := load_pods_in(sdir() + "/pods")
+	for _, p := range podl {
+		pods[p.name] = ns_of(p)
+	}
+	insts := make(map[string]string)
+	for _, a := range expand_on(podl, daemon_nodes()) {
+		insts[a.inst] = ns_of(a.pod)
+	}
+	nodes := make(map[string]string)
+	for _, n := range load_nodes() {
+		nodes[n.name] = "1"
+	}
+	want := make(map[string]string)
+	for _, t := range split(url_decode(fsel), ",") {
+		e := index(t, "=")
+		if e > 0 {
+			want[trim(replace(substr(t, 0, e), "==", "="))] = trim(replace(substr(t, e+1, len(t)), "=", ""))
+		}
+	}
+	r = []string{}
+	k := 0
+	lines := split(read_file(sdir()+"/events.1.jsonl")+read_file(sdir()+"/events.jsonl"), "\n")
+	if len(lines) > 500 {
+		lines = lines[len(lines)-500:]
+	}
+	for _, l := range lines {
+		if trim(l) == "" || !json_valid(l) {
+			continue
+		}
+		k = k + 1
+		obj := json_field(l, ".object")
+		ko := kube_ev_obj(obj, insts, pods, nodes)
+		kind := substr(ko, 0, index(ko, "\t"))
+		ons := substr(ko, index(ko, "\t")+1, len(ko))
+		evns := ons
+		if evns == "" {
+			evns = "default"
+		}
+		if ns != "" && evns != ns {
+			continue
+		}
+		uid := evns + "." + obj
+		if kind == "Node" {
+			uid = "node." + obj
+		}
+		if has(want, "involvedObject.name") && want["involvedObject.name"] != obj || has(want, "involvedObject.namespace") && want["involvedObject.namespace"] != evns || has(want, "involvedObject.kind") && want["involvedObject.kind"] != kind || has(want, "involvedObject.uid") && want["involvedObject.uid"] != uid {
+			continue
+		}
+		at := parse_int(json_field(l, ".at"))
+		ts := kube_ts(at)
+		nm := obj + "." + str(at) + "." + str(k)
+		typ := json_field(l, ".type")
+		rs := json_field(l, ".reason")
+		msg := json_field(l, ".message")
+		if tb {
+			r = append(r, kube_row([]string{json_quote(kube_age_ms(at)), json_quote(typ), json_quote(rs), json_quote(to_lower(kind) + "/" + obj), json_quote(msg)}, nm, evns, ts))
+		} else {
+			io := "{\"kind\":\"" + kind + "\",\"name\":" + json_quote(obj) + ",\"uid\":" + json_quote(uid)
+			if ons != "" {
+				io = io + ",\"namespace\":" + json_quote(ons)
+			}
+			r = append(r, "{\"kind\":\"Event\",\"apiVersion\":\"v1\",\"metadata\":{\"name\":"+json_quote(nm)+",\"namespace\":"+json_quote(evns)+",\"uid\":"+json_quote("ev."+nm)+",\"creationTimestamp\":"+json_quote(ts)+"},\"involvedObject\":"+io+"},\"reason\":"+json_quote(rs)+",\"message\":"+json_quote(msg)+",\"type\":"+json_quote(typ)+",\"count\":1,\"firstTimestamp\":"+json_quote(ts)+",\"lastTimestamp\":"+json_quote(ts)+",\"source\":{\"component\":\"colony\"}}")
+		}
+	}
+}
+
+func kube_events_resp(req, ns) (r) {
+	tb := kube_wants_table(req)
+	items := kube_events(ns, query(req, "fieldSelector"), tb)
+	if tb {
+		return kube_table([]string{kube_col("Last Seen", "string"), kube_col("Type", "string"), kube_col("Reason", "string"), kube_col("Object", "string"), kube_col("Message", "string")}, items)
+	}
+	return kube_list("EventList", items)
+}
+
+// ---- workload status, from the live instances (kubectl rollout status, READY) ----
+
+func kube_with_status(res, obj) (r) {
+	if res != "deployments" && res != "statefulsets" && res != "daemonsets" {
+		return obj
+	}
+	name := json_field(obj, ".metadata.name")
+	pf := sdir() + "/pods/" + name + ".json"
+	g := json_field(obj, ".metadata.generation")
+	if g == "" {
+		g = "1"
+	}
+	n := 0
+	rd := 0
+	up := 0
+	if file_size(pf) > 0 {
+		p := parse(read_file(pf), Pod{})
+		for _, i := range cluster_view() {
+			if i.pod == name {
+				n = n + 1
+				if i.state == "Running" && (i.ready || len(p.ready) == 0) {
+					rd = rd + 1
+				}
+				if i.current && i.state == "Running" {
+					up = up + 1
+				}
+			}
+		}
+	}
+	st := "{\"observedGeneration\":" + g + ",\"replicas\":" + str(n) + ",\"updatedReplicas\":" + str(up) + ",\"readyReplicas\":" + str(rd) + ",\"availableReplicas\":" + str(rd) + "}"
+	if res == "daemonsets" {
+		st = "{\"observedGeneration\":" + g + ",\"desiredNumberScheduled\":" + str(n) + ",\"currentNumberScheduled\":" + str(n) + ",\"updatedNumberScheduled\":" + str(up) + ",\"numberReady\":" + str(rd) + ",\"numberAvailable\":" + str(rd) + "}"
+	}
+	return jp_merge(obj, "{\"status\":"+st+"}", false)
+}
+
+func kube_fsel_name(req) (r) {
+	f := url_decode(query(req, "fieldSelector"))
+	if has_prefix(f, "metadata.name=") {
+		return replace(substr(f, 14, len(f)), "=", "")
+	}
+	return ""
 }

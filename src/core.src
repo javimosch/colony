@@ -65,6 +65,7 @@ type Inst struct {
 	exit_code int
 	runs int
 	ready bool
+	current bool
 }
 
 type Svc struct {
@@ -683,6 +684,7 @@ func stop(inst) {
 	remove(runf(inst, "last"))
 	remove(runf(inst, "pod"))
 	remove(runf(inst, "gen"))
+	remove(runf(inst, "want"))
 	remove(runf(inst, "pfail"))
 	remove(runf(inst, "plast"))
 	remove(runf(inst, "port"))
@@ -838,7 +840,13 @@ func reconcile_list(want) (r) {
 	}
 	for _, a := range want {
 		pid := read_int(runf(a.inst, "pid"))
-		if alive(pid) && trim(read_file(runf(a.inst, "gen"))) != gen_of(a.pod) && !has(busy, a.pod.name) {
+		// the server cannot compute gen_of (secrets and files are hashed from
+		// this node's store), so the node says which instances are current
+		cg := gen_of(a.pod)
+		if trim(read_file(runf(a.inst, "want"))) != cg {
+			write_file(runf(a.inst, "want"), cg)
+		}
+		if alive(pid) && trim(read_file(runf(a.inst, "gen"))) != cg && !has(busy, a.pod.name) {
 			stop(a.inst)
 			busy[a.pod.name] = 1
 			actions = actions + 1
@@ -975,7 +983,7 @@ func local_status(node) (r) {
 					st = "Failed"
 				}
 			}
-			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts")), gen: trim(read_file(runf(inst, "gen"))), port: read_int(runf(inst, "port")), reason: inst_reason(inst), exit_code: last_exit(inst), runs: read_int(runf(inst, "runs")), ready: alive(pid) && file_size(runf(inst, "ready")) >= 0})
+			out = append(out, Inst{name: inst, pod: trim(read_file(runf(inst, "pod"))), node: node, state: st, pid: pid, restarts: read_int(runf(inst, "restarts")), gen: trim(read_file(runf(inst, "gen"))), port: read_int(runf(inst, "port")), reason: inst_reason(inst), exit_code: last_exit(inst), runs: read_int(runf(inst, "runs")), ready: alive(pid) && file_size(runf(inst, "ready")) >= 0, current: trim(read_file(runf(inst, "gen"))) != "" && trim(read_file(runf(inst, "gen"))) == trim(read_file(runf(inst, "want")))})
 		} else if contains(f, ".reason") {
 			inst := replace(f, ".reason", "")
 			if read_file(runf(inst, "pod")) == "" {

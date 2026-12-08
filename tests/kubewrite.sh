@@ -29,6 +29,10 @@ o=$(req POST /api/v1/namespaces/default/configmaps $T/cm.json); [ "$(code "$o")"
 dep 2 '' > $T/d.json
 o=$(req POST /apis/apps/v1/namespaces/default/deployments $T/d.json); [ "$(code "$o")" = 201 ] && echo "$o" | grep -q '"creationTimestamp":"20' && ok "create Deployment: 201, with a creationTimestamp" || ko "deploy: $o"
 waitfor '[ "$($C get | grep -o "\"pod\":\"web\"[^}]*Running" | wc -l)" -eq 2 ]' && waitfor 'grep -q level=debug $T/n1/logs/web-0.log 2>/dev/null' && ok "2 replicas run and read the ConfigMap" || ko "pods: $($C get)"
+st() { req GET /apis/apps/v1/namespaces/default/deployments/web | sed 's/ [0-9]*$//' | j '"%s %s %s %s" % (d["metadata"]["generation"], d["status"]["observedGeneration"], d["status"]["updatedReplicas"], d["status"]["readyReplicas"])'; }
+waitfor '[ "$(st)" = "1 1 2 2" ]' && ok "status: generation 1, 2 updated and ready (rollout status reads this)" || ko "status: $(st)"
+[ "$(curl -s -H "Authorization: Bearer $COLONY_TOKEN" -H 'Accept: application/json;as=Table;v=v1;g=meta.k8s.io' $COLONY_SERVER/apis/apps/v1/namespaces/default/deployments | j '",".join(str(c) for c in d["rows"][0]["cells"][:4])')" = "web,2/2,2,2" ] && ok "get deploy as a Table: web 2/2 2 2" || ko "deploy table"
+[ "$(req GET '/apis/apps/v1/namespaces/default/deployments?fieldSelector=metadata.name%3Dweb' | sed 's/ [0-9]*$//' | j 'len(d["items"])')" = 1 ] && [ "$(req GET '/apis/apps/v1/namespaces/default/deployments?fieldSelector=metadata.name%3Dnope' | sed 's/ [0-9]*$//' | j 'len(d["items"])')" = 0 ] && ok "fieldSelector metadata.name on lists" || ko "fsel"
 [ "$(code "$(req POST /apis/apps/v1/namespaces/default/deployments $T/d.json)")" = 409 ] && ok "a second create: 409" || ko "409"
 o=$(req GET /apis/apps/v1/namespaces/default/deployments/web); [ "$(echo "$o" | sed 's/ [0-9]*$//' | j 'd["spec"]["replicas"]')" = 2 ] && ok "get returns the object" || ko "get: $o"
 [ "$(req GET /apis/apps/v1/deployments | sed 's/ [0-9]*$//' | j 'd["kind"]+" "+str(len(d["items"]))')" = "DeploymentList 1" ] && ok "list across namespaces" || ko "list"
@@ -44,6 +48,8 @@ dep 1 '' > $T/d1.json
 o=$(req PATCH "/apis/apps/v1/namespaces/default/deployments/web?fieldManager=kubectl" $T/d1.json application/apply-patch+yaml); [ "$(code "$o")" = 200 ] && waitfor '[ "$($C get | grep -o "\"pod\":\"web\"" | wc -l)" -eq 1 ]' && ok "server-side apply: 1 replica" || ko "ssa: $o $($C get)"
 dep 2 '' > $T/d2.json
 [ "$(code "$(req PUT /apis/apps/v1/namespaces/default/deployments/web $T/d2.json)")" = 200 ] && waitfor '[ "$($C get | grep -o "\"pod\":\"web\"" | wc -l)" -eq 2 ]' && ok "replace (PUT): 2 replicas" || ko "put"
+g=$(st | cut -d' ' -f1); [ "$g" -ge 4 ] && ok "every write bumps metadata.generation (now $g)" || ko "generation: $(st)"
+
 n() { $C get | grep -o '"pod":"web"' | wc -l; }
 G() { req GET /apis/apps/v1/namespaces/default/deployments/web | sed 's/ [0-9]*$//'; }
 # kubectl label: a strategic merge on metadata

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Kubernetes Events (`kubectl get events`, describe's events) and live
+  status on Deployments, StatefulSets and DaemonSets (`rollout status`,
+  READY / UP-TO-DATE). Nodes now report which instances run the current
+  spec.
 - `serve --tls-cert` now terminates TLS itself and pipes to the API on a
   loopback port, so streams work over https: `logs -f` and watches
   returned an error there before.

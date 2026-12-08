@@ -22,7 +22,7 @@ k() { curl -s -m 3 -H "Authorization: Bearer ${2:-$COLONY_TOKEN}" "$COLONY_SERVE
 j() { python3 -c "import json,sys; d=json.load(sys.stdin); print($1)"; }
 waitfor '[ "$(k /api/v1/pods | j "sum(p[\"status\"][\"phase\"]==\"Running\" for p in d[\"items\"])")" = 2 ]' || ko "pods up"
 [ "$(k /version | j 'd["gitVersion"]')" = v1.30.0-colony ] && [ "$(k /api | j 'd["versions"]')" = "['v1']" ] && ok "/version and /api discovery" || ko "discovery"
-[ "$(k /api/v1 | j '",".join(sorted(r["name"] for r in d["resources"]))')" = "configmaps,namespaces,nodes,pods,secrets" ] && ok "/api/v1 lists pods, nodes, namespaces, configmaps, secrets" || ko "resources"
+[ "$(k /api/v1 | j '",".join(sorted(r["name"] for r in d["resources"]))')" = "configmaps,events,namespaces,nodes,pods,secrets" ] && ok "/api/v1 lists pods, nodes, namespaces, configmaps, secrets" || ko "resources"
 [ "$(k /api/v1/nodes | j 'd["kind"]+" "+d["items"][0]["metadata"]["name"]+" "+d["items"][0]["status"]["conditions"][0]["status"]')" = "NodeList n1 True" ] && ok "nodes: n1 Ready" || ko "nodes: $(k /api/v1/nodes)"
 [ "$(k /api/v1/pods | j 'len(d["items"])')" = 3 ] && ok "all pods across namespaces" || ko "pods: $(k /api/v1/pods)"
 waitfor '[ "$(k /api/v1/namespaces/team-a/pods | j "d[\"items\"][0][\"status\"][\"phase\"]")" = Failed ]' && [ "$(k /api/v1/namespaces/team-a/pods | j 'd["items"][0]["status"]["containerStatuses"][0]["state"]["terminated"]["exitCode"]')" = 3 ] && ok "per namespace; a failed job shows phase Failed, exit code 3" || ko "team-a: $(k /api/v1/namespaces/team-a/pods)"
@@ -32,6 +32,12 @@ waitfor '[ "$(k /api/v1/namespaces/team-a/pods | j "d[\"items\"][0][\"status\"][
 [ "$(curl -s -o /dev/null -w '%{http_code}' $COLONY_SERVER/api/v1/pods)" = 401 ] && ok "no token: 401" || ko "401"
 V=$($C access create ta --namespace team-a --role view | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
 [ "$(k /api/v1/pods $V | j '",".join(p["metadata"]["namespace"] for p in d["items"])')" = team-a ] && [ "$(k /api/v1/namespaces/default/pods $V | j 'd["code"]')" = 403 ] && [ "$(k /api/v1/nodes $V | j 'd["code"]')" = 403 ] && ok "a scoped token sees only team-a pods; other namespaces and nodes are 403" || ko "scoped"
+# events: colony's own, as Kubernetes Events, filtered like kubectl describe does
+ev=$(k "/api/v1/namespaces/default/events?fieldSelector=involvedObject.name%3Dweb-1,involvedObject.namespace%3Ddefault,involvedObject.kind%3DPod,involvedObject.uid%3Ddefault.web-1")
+[ "$(echo "$ev" | j '",".join(sorted(set(e["involvedObject"]["name"]+"/"+e["reason"] for e in d["items"])))')" = "web-1/Scheduled" ] && ok "events filtered by involvedObject (describe): web-1 Scheduled" || ko "events: $ev"
+echo "$ev" | j 'd["items"][0]["lastTimestamp"]' | grep -q "^$(date -u +%Y-%m-%dT%H)" && ok "event timestamps are RFC 3339 UTC" || ko "ts: $(echo "$ev" | j 'd["items"][0]["lastTimestamp"]')"
+[ "$(k /api/v1/events | j 'd["kind"]')" = EventList ] && k /api/v1/namespaces/team-a/events | grep -q '"job-0"' && ! k /api/v1/namespaces/team-a/events | grep -q '"web-0"' && ok "events per namespace" || ko "ev ns"
+[ "$(curl -s -H "Authorization: Bearer $COLONY_TOKEN" -H 'Accept: application/json;as=Table;v=v1;g=meta.k8s.io' $COLONY_SERVER/api/v1/namespaces/default/events | j '[c["name"] for c in d["columnDefinitions"]]')" = "['Last Seen', 'Type', 'Reason', 'Object', 'Message']" ] && ok "events as a Table (kubectl get events)" || ko "ev table"
 $C kubeconfig > $T/kc 2>/dev/null; grep -q "server: $COLONY_SERVER" $T/kc && grep -q "token: $COLONY_TOKEN" $T/kc && ok "colony kubeconfig" || ko "kubeconfig: $(cat $T/kc)"
 # kubectl sends its token only over https: a second, TLS server on the same state
 TP=$((PORT+5))

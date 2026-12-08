@@ -184,6 +184,12 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
 - `kubectl logs` (`-f`, `--tail`, `deploy/NAME`) and `kubectl get -w` work.
   Watches poll every 0.5 s and send ADDED, MODIFIED and DELETED events.
   `logs -f` ends when the pod goes away.
+- `kubectl get events` and the events in `kubectl describe pod` are
+  colony's own events, mapped to the Pod, Deployment or Node they concern.
+- Deployments, StatefulSets and DaemonSets carry a live `status`, read from
+  the running instances (ready, updated, available), and a
+  `metadata.generation` that every write bumps. This feeds
+  `kubectl rollout status` and the READY / UP-TO-DATE columns.
 - Pods themselves are read-only. `exec` and `port-forward` are not
   available yet.
 - Checked with kubectl v1.37.3 (`tests/kubectl.sh`, which skips when
