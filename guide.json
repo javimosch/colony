@@ -43,7 +43,8 @@
     "cluster_ip": "every exposed pod: a cluster IP in 127.77/16 (stable, allocated by the server or local agent), proxied by every node on port (default expose) and on expose; names resolve to it; NAME_SERVICE_HOST/PORT in /colony/services.env; each running instance: a pod IP in 127.78/16 named inst, inst.pod, inst.pod.colony. Loopback: host-network pods only",
     "ingress": "ingress: [\"host/path\", \"*.host/path\", \"/path\"] on an exposed pod; colony agent|node --ingress-port N runs one HTTP listener per node; most specific host, then longest path prefix; 503 no ready backend, 404 no route; plain HTTP; convert maps Ingress",
     "cron": "kind job + schedule: 5-field cron or @hourly/@daily/@weekly/@monthly/@yearly; tz UTC (default), local or a zone name; concurrency Forbid (default, skip while running) or Replace; never runs on apply; missed minutes within 7 days give one catch-up run; colony cron EXPR [--tz] [--count] prints next runs. COLONY_CRON_TICK_MS shortens a cron minute (tests only)",
-    "scheduling": "node_selector (all labels), tolerations (key, key=value, key:Effect, key=value:Effect, *; node --taint k=v:NoSchedule|NoExecute, NoExecute evicts), anti_affinity / affinity (pod names; own name spreads replicas), topology (node label key; empty = node), prefer (labels, soft), priority (higher placed first, no preemption), max_per_node, mem and cpu fit"
+    "scheduling": "node_selector (all labels), tolerations (key, key=value, key:Effect, key=value:Effect, *; node --taint k=v:NoSchedule|NoExecute, NoExecute evicts), anti_affinity / affinity (pod names; own name spreads replicas), topology (node label key; empty = node), prefer (labels, soft), priority (higher placed first, no preemption), max_per_node, mem and cpu fit",
+    "ha": "COLONY_SERVER may list several servers; CLI and nodes use the first primary. Epochs fence a returning old primary. Promotion is by timeout, not quorum: a split can lose up to 500 ms of writes on the old primary"
   },
   "commands": {
     "apply -f FILE": "declare or update a pod",
@@ -75,7 +76,9 @@
     "get [-n NAMESPACE]": "instances, optionally of one namespace",
     "namespaces | namespace delete NS": "namespaces with pod and instance counts and quota; delete removes all its pods and its quota",
     "quota set NS [--pods N] [--mem SIZE] [--cpu CPU] | quota delete NS": "per-namespace caps summed over its pods, checked at apply (exit 103 quota_exceeded); pods need mem/cpu under a mem/cpu quota; pod names stay cluster-unique",
-    "access create NAME --namespace NS --role view|edit | access revoke NAME | access list | access whoami": "namespace-scoped tokens (server only, stored as sha256). view: get/rollout/logs of NS. edit: also apply/delete NS pods and NS-... secrets/configs; pods may not use binds, tolerations, priority or spore kernels, and must reference only NS-... secrets, configs and volumes. Other routes: 403"
+    "access create NAME --namespace NS --role view|edit | access revoke NAME | access list | access whoami": "namespace-scoped tokens (server only, stored as sha256). view: get/rollout/logs of NS. edit: also apply/delete NS pods and NS-... secrets/configs; pods may not use binds, tolerations, priority or spore kernels, and must reference only NS-... secrets, configs and volumes. Other routes: 403",
+    "serve --follow URL [--promote-after-ms N]": "a standby: copies URL's state every 500 ms, answers 503, promotes itself after N ms without contact (0: only by colony promote)",
+    "ha | promote URL": "ha: role and epoch of each server in COLONY_SERVER (comma list). promote: make a standby primary with a higher epoch; nodes fence the old one"
   },
   "examples": [
     {

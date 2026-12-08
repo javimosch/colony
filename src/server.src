@@ -277,6 +277,9 @@ func schedule() (r) {
 
 func scheduler_loop() {
 	for {
+		for ha_role() != "primary" {
+			sleep(300)
+		}
 		arena {
 			n := schedule()
 			if n > 0 {
@@ -373,11 +376,29 @@ func handle(req) (r) {
 		return ok_json("{\"ok\":true,\"service\":\"colony\",\"pid\":" + str(my_pid()) + "}")
 	}
 	hbok := false
-	if req.method == "POST" && req.path == "/v1/heartbeat" && json_valid(req.body) {
+	if req.method == "POST" && path_of(req.path) == "/v1/heartbeat" {
 		hbn, e := json_get(req.body, ".name")
-		if e == "" && len(hbn) > 2 {
+		if req.method == "POST" && e == "" && len(hbn) > 2 && json_valid(req.body) {
 			hbok = node_authed(req, substr(hbn, 1, len(hbn)-1))
 		}
+		// fencing: a node that has seen a newer epoch makes this server stale
+		if (hbok || authed(req)) && parse_int(query(req, "epoch")) > ha_epoch() && ha_role() == "primary" {
+			write_file(sdir()+"/role", "stale")
+			emit_event(sdir(), "Warning", "Fenced", "server", "a node has seen epoch "+query(req, "epoch")+" > "+str(ha_epoch())+": another server is primary; this one stops serving")
+		}
+	}
+	if ha_role() != "primary" && (authed(req) || hbok) {
+		if req.method == "GET" && req.path == "/v1/replica" && ha_role() == "standby" {
+			return jerr("503 Service Unavailable", "standby")
+		}
+		if req.method == "POST" && req.path == "/v1/promote" && ha_role() != "primary" {
+			ha_promote("by colony promote")
+			return ok_json("{\"ok\":true,\"role\":\"primary\",\"epoch\":" + str(ha_epoch()) + "}")
+		}
+		if req.method == "GET" && req.path == "/v1/ha" {
+			return ok_json(ha_json())
+		}
+		return response("503 Service Unavailable", "application/json", err_body(101, "not_primary", "this server is "+ha_role()+"; use the primary", ""))
 	}
 	if !authed(req) && !hbok {
 		ac := access_for(req)
@@ -395,6 +416,15 @@ func handle(req) (r) {
 			// a scoped token sees only its namespace, whatever it asks
 			req.path = "/v1/pods?ns=" + ac.namespace
 		}
+	}
+	if req.method == "GET" && req.path == "/v1/ha" {
+		return ok_json(ha_json())
+	}
+	if req.method == "GET" && req.path == "/v1/replica" {
+		if !authed(req) {
+			return jerr("401 Unauthorized", "the cluster token is needed")
+		}
+		return ok_json(replica_json())
 	}
 	if req.method == "GET" && req.path == "/v1/whoami" {
 		return ok_json("{\"access\":\"cluster\",\"namespace\":\"\",\"role\":\"admin\"}")
@@ -724,7 +754,7 @@ func handle(req) (r) {
 	if req.method == "GET" && req.path == "/v1/nodes" {
 		return ok_json(node_view())
 	}
-	if req.method == "POST" && req.path == "/v1/heartbeat" {
+	if req.method == "POST" && path_of(req.path) == "/v1/heartbeat" {
 		if !json_valid(req.body) {
 			return jerr("400 Bad Request", "heartbeat is not valid JSON")
 		}
@@ -834,7 +864,7 @@ func handle(req) (r) {
 				pulls = append(pulls, VolPull{name: mvn, url: "http://" + fn.addr + ":" + str(fn.api_port) + "/v1/volumes/" + mvn, token: node_token_for(mvs[0])})
 			}
 		}
-		return ok_json("{\"secrets\":" + json(sec) + ",\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view(), sdir())) + ",\"pulls\":" + json(pulls) + ",\"deletes\":" + json(dels) + "}")
+		return ok_json("{\"secrets\":" + json(sec) + ",\"assign\":" + json(mine) + ",\"services\":" + json(services_of(pods, cluster_view(), sdir())) + ",\"pulls\":" + json(pulls) + ",\"deletes\":" + json(dels) + ",\"epoch\":" + str(ha_epoch()) + "}")
 	}
 	return jerr("404 Not Found", "no such route")
 }
@@ -844,6 +874,12 @@ func run_server(host, port, cert, key) {
 	system("chmod 700 " + shq(home()))
 	ensure_token()
 	mkdir(sdir())
+	if ha_follow() != "" {
+		write_file(sdir()+"/role", "standby")
+	} else if ha_role() == "stale" {
+		// restarted by hand: it serves again, still fenced by its old epoch
+		write_file(sdir()+"/role", "primary")
+	}
 	mkdir(sdir() + "/pods")
 	mkdir(sdir() + "/nodes")
 	mkdir(sdir() + "/assign")
@@ -873,6 +909,9 @@ func run_server(host, port, cert, key) {
 	}
 	eprintln("[serve] listening on " + sch + "://" + host + ":" + str(port))
 	go scheduler_loop()
+	if ha_follow() != "" {
+		go follow_loop(ha_follow(), read_int(sdir()+"/promote_after"))
+	}
 	for {
 		conn := accept(srv)
 		if ctx != 0 {
@@ -1283,4 +1322,132 @@ func access_list() (r) {
 		out = append(out, a)
 	}
 	return json(out)
+}
+
+// ---- high availability: a primary and standbys that follow it ----
+
+func ha_role() (r) {
+	v := trim(read_file(sdir() + "/role"))
+	if v == "" {
+		return "primary"
+	}
+	return v
+}
+
+func ha_epoch() (r) {
+	e := read_int(sdir() + "/epoch")
+	if e <= 0 {
+		return 1
+	}
+	return e
+}
+
+func ha_json() (r) {
+	return "{\"role\":" + json_quote(ha_role()) + ",\"epoch\":" + str(ha_epoch()) + ",\"following\":" + json_quote(ha_follow()) + ",\"synced_at\":" + str(read_int(sdir()+"/synced_at")) + "}"
+}
+
+func ha_promote(why) {
+	write_file(sdir()+"/epoch", str(ha_epoch()+1))
+	write_file(sdir()+"/role", "primary")
+	emit_event(sdir(), "Warning", "Promoted", "server", "now primary at epoch "+str(ha_epoch())+" ("+why+")")
+}
+
+// state a standby copies: every one-level directory but nodes (live data)
+func ha_dirs() (r) {
+	r = []string{}
+	for _, d := range sort(list_dir(sdir())) {
+		if is_dir(sdir()+"/"+d) && !is_symlink(sdir()+"/"+d) && d != "nodes" && ha_name_ok(d) {
+			r = append(r, d)
+		}
+	}
+}
+
+func ha_name_ok(n) (r) {
+	if n == "" || n == "." || n == ".." || len(n) > 120 {
+		return false
+	}
+	for _, k := range upto(len(n)) {
+		if !contains("abcdefghijklmnopqrstuvwxyz0123456789._@-", substr(n, k, k+1)) {
+			return false
+		}
+	}
+	return true
+}
+
+type RFile struct {
+	d string
+	f string
+	v string
+}
+
+type Replica struct {
+	epoch int
+	files []RFile
+}
+
+func replica_json() (r) {
+	rp := Replica{epoch: ha_epoch(), files: []RFile{}}
+	for _, d := range ha_dirs() {
+		for _, f := range list_dir(sdir() + "/" + d) {
+			p := sdir() + "/" + d + "/" + f
+			if ha_name_ok(f) && !is_dir(p) && !is_symlink(p) {
+				rp.files = append(rp.files, RFile{d: d, f: f, v: read_file(p)})
+			}
+		}
+	}
+	return json(rp)
+}
+
+// apply a primary's snapshot: write what changed, remove what is gone
+func replica_apply(body) (r) {
+	if !json_valid(body) {
+		return false
+	}
+	rp := parse(body, Replica{})
+	want := make(map[string]int)
+	for _, x := range rp.files {
+		if !ha_name_ok(x.d) || !ha_name_ok(x.f) || x.d == "nodes" {
+			continue
+		}
+		mkdir(sdir() + "/" + x.d)
+		p := sdir() + "/" + x.d + "/" + x.f
+		want[x.d+"/"+x.f] = 1
+		if read_file(p) != x.v {
+			if x.d == "secrets" || x.d == "tokens" || x.d == "access" {
+				system("chmod 700 " + shq(sdir()+"/"+x.d))
+				system("umask 077 && : > " + shq(p))
+			}
+			write_file(p, x.v)
+		}
+	}
+	for _, d := range ha_dirs() {
+		for _, f := range list_dir(sdir() + "/" + d) {
+			p := sdir() + "/" + d + "/" + f
+			if !has(want, d+"/"+f) && !is_dir(p) {
+				remove(p)
+			}
+		}
+	}
+	write_file(sdir()+"/epoch", str(rp.epoch))
+	return true
+}
+
+func follow_loop(url, promote_after) {
+	last := now_ms()
+	for ha_role() == "standby" {
+		arena {
+			st, out, err := http_request("GET", url+"/v1/replica", []string{"Authorization: Bearer " + token()}, "")
+			if err == "" && st == 200 && replica_apply(out) {
+				last = now_ms()
+				write_file(sdir()+"/synced_at", str(last))
+			} else if promote_after > 0 && now_ms()-last > promote_after {
+				ha_promote("primary " + url + " unreachable for " + str(now_ms()-last) + " ms")
+			}
+		}
+		sleep(500)
+	}
+}
+
+func ha_follow() (r) {
+	return trim(read_file(sdir() + "/follow"))
 }

@@ -4,6 +4,46 @@ func server_url() (r) {
 	return env("COLONY_SERVER")
 }
 
+func server_list() (r) {
+	r = []string{}
+	for _, u := range split(server_url(), ",") {
+		if trim(u) != "" {
+			r = append(r, trim(u))
+		}
+	}
+}
+
+// heartbeat to the first primary that is not older than any epoch this node
+// has seen (fencing: a returned old primary is skipped, and learns it is stale)
+func hb_post(hb) (status, out, err) {
+	seen := read_int(home() + "/epoch")
+	status = 0
+	out = ""
+	err = "no server"
+	for _, su := range server_list() {
+		st, o, e := http_request("POST", su+"/v1/heartbeat?epoch="+str(seen), auth_headers(), hb)
+		if e != "" || st == 503 {
+			err = "standby, stale or unreachable: " + su
+			continue
+		}
+		if st != 200 {
+			// an answer that is not a reply (401 after a revoke...): report it as is
+			return st, o, ""
+		}
+		ev, _ := json_get(o, ".epoch")
+		ep := parse_int(ev)
+		if ep < seen {
+			err = "stale primary: " + su
+			continue
+		}
+		if ep > seen {
+			write_file(home()+"/epoch", str(ep))
+		}
+		return st, o, ""
+	}
+}
+
+
 func auth_headers() (r) {
 	return []string{"Authorization: Bearer " + token(), "Content-Type: application/json"}
 }
@@ -11,9 +51,19 @@ func auth_headers() (r) {
 // remote call. Errors keep the server's typed body and exit with its code;
 // a transport failure is 100 (retry later), an unexpected status 105.
 func api(method, path, body) (r) {
-	status, out, err := http_request(method, server_url()+path, auth_headers(), body)
+	// COLONY_SERVER may list several servers: use the first that answers as primary
+	status, out, err := 0, "", "no server"
+	for _, su := range server_list() {
+		status, out, err = http_request(method, su+path, auth_headers(), body)
+		if err == "" && status != 503 {
+			break
+		}
+		if err == "" {
+			err = "standby or stale"
+		}
+	}
 	if err != "" {
-		die(100, "server_unreachable", "cannot reach "+server_url()+": "+err, "check COLONY_SERVER and that `colony server` is running")
+		die(100, "server_unreachable", "no primary among "+server_url()+": "+err, "check COLONY_SERVER and that `colony server` is running")
 	}
 	if status >= 400 {
 		raw, e := json_get(out, ".error.code")
@@ -73,7 +123,7 @@ func run_node(name, interval, addr, svchost, memcap, cpucap, labels, taints, api
 	for {
 		arena {
 			hb := json(NodeStatus{name: name, addr: addr, at: 0, mem_capacity: memcap, cpu_capacity: cpucap, labels: labels, taints: taints, moved: list_dir(home() + "/run/moved"), vols: vol_sizes(), api_port: apiport, instances: local_status(name)})
-			status, out, err := http_request("POST", server_url()+"/v1/heartbeat", auth_headers(), hb)
+			status, out, err := hb_post(hb)
 			if err == "" && status == 200 {
 				beat := parse(out, Beat{})
 				for _, sc := range beat.secrets {
@@ -151,6 +201,8 @@ func help_json() (r) {
 		"\"access revoke\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
 		"\"access list\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"access whoami\":{\"args\":[],\"flags\":[],\"auth\":true}," +
+		"\"promote\":{\"args\":[\"url\"],\"flags\":[],\"auth\":true}," +
+		"\"ha\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"quota delete\":{\"args\":[\"namespace\"],\"flags\":[],\"auth\":true}," +
 		"\"volume delete\":{\"args\":[\"name\"],\"flags\":[],\"auth\":true}," +
 		"\"volume move\":{\"args\":[\"name\"],\"flags\":[\"--to <node>\"],\"auth\":true}," +
@@ -683,7 +735,39 @@ func main() {
 		}
 		print(read_file(lp))
 	} else if c == "serve" || c == "server" {
+		// --follow URL: a standby that copies URL's state and takes over after
+		// --promote-after-ms without contact (0: only by colony promote)
+		mkdir(home())
+		mkdir(sdir())
+		fu := flag(a, "--follow", "")
+		if fu != "" && index(fu, "http") != 0 {
+			die(80, "invalid_arguments", "--follow needs the primary's URL", "colony serve --port 7471 --follow http://ctl1:7470")
+		}
+		write_file(sdir()+"/follow", fu)
+		write_file(sdir()+"/promote_after", flag(a, "--promote-after-ms", "0"))
 		run_server(listen_host(a), listen_port(a), flag(a, "--tls-cert", ""), flag(a, "--tls-key", ""))
+	} else if c == "promote" {
+		if len(a) < 3 || index(a[2], "http") != 0 {
+			die(80, "invalid_arguments", "promote URL (a standby server)", "colony promote http://ctl2:7471")
+		}
+		st, out, err := http_request("POST", a[2]+"/v1/promote", auth_headers(), "")
+		if err != "" || st != 200 {
+			die(100, "promote_failed", "cannot promote "+a[2]+": "+err+" "+out, "colony ha")
+		}
+		println(out)
+	} else if c == "ha" {
+		out := "["
+		for i, su := range server_list() {
+			_, o, err := http_request("GET", su+"/v1/ha", auth_headers(), "")
+			if i > 0 {
+				out = out + ","
+			}
+			if err != "" || !json_valid(o) {
+				o = "{\"role\":\"unreachable\"}"
+			}
+			out = out + "{\"server\":" + json_quote(su) + ",\"state\":" + o + "}"
+		}
+		println(out + "]")
 	} else if c == "daemon" {
 		sub := ""
 		if len(a) > 2 {

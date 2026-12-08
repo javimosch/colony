@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- High availability: `colony serve --follow URL [--promote-after-ms N]`
+  standbys copy the primary's state; `COLONY_SERVER` takes a list; automatic
+  or manual promotion (`colony promote`), epoch fencing of a returning old
+  primary, `colony ha`. A heartbeat that is refused (e.g. a revoked token) is
+  reported as such.
+- tests: cluster.sh waits for both nodes and uses a short node timeout.
 - Access control: `colony access create NAME --namespace NS --role
   view|edit`, `access list|revoke|whoami`. Tokens are scoped to one
   namespace and stored only as a sha256; edit tokens cannot reach host binds,

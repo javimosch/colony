@@ -229,6 +229,38 @@ colony registry list          # hosts and users, never passwords
 `colony pull IMAGE` fetches ahead of time. `tests/oci.sh` runs against a local
 registry. The real `nginx:1.27-alpine` from Docker Hub was checked by hand.
 
+## High availability (primary + standbys)
+
+```sh
+colony serve --port 7470                                              # ctl1: primary
+colony serve --port 7470 --follow http://ctl1:7470 --promote-after-ms 5000   # ctl2: standby
+export COLONY_SERVER=http://ctl1:7470,http://ctl2:7470                # nodes and CLI
+colony ha                       # role and epoch of each listed server
+colony promote http://ctl2:7470 # take over by hand
+```
+
+- **Copying state:** a standby copies the primary's state every 500 ms:
+  pods, assignments, volume bindings, secrets (kept owner-only), tokens,
+  quotas, access and addresses. It answers everything else with 503. Both
+  servers need the same cluster token.
+- **Failover:** nodes and the CLI try the listed servers in order and use
+  the first primary. When the primary has been unreachable for
+  `--promote-after-ms`, the standby promotes itself with a higher epoch.
+  Running instances are not restarted: nodes keep them and report them to the
+  new primary.
+- **Fencing:** a node remembers the highest epoch it has seen. An old primary
+  that comes back is told it is stale by the first heartbeat, then answers
+  503.
+- **Limits:**
+  - Promotion is by timeout, not by quorum. If the standby can't reach the
+    primary but the nodes can (a split), it still promotes. The nodes then
+    fence the old primary, and writes made there since the standby's last
+    copy (at most 500 ms) are lost.
+  - A CLI write can reach a returned old primary before a node fences it
+    (one heartbeat interval).
+  - `colony promote` on a standby while its primary still runs makes the
+    nodes fence that primary.
+
 ## Namespaces and quotas
 
 ```sh
