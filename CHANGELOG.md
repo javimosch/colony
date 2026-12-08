@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fix: `cordon` moved a node's running instances away, like a drain. A
+  cordoned node now keeps what it runs and only gets nothing new. The
+  scheduler's move also raced `drain`, which could then report fewer
+  evictions than it caused.
 - Kubernetes Events (`kubectl get events`, describe's events) and live
   status on Deployments, StatefulSets and DaemonSets (`rollout status`,
   READY / UP-TO-DATE). Nodes now report which instances run the current

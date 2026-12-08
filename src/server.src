@@ -68,6 +68,9 @@ func schedule() (r) {
 	capc := make(map[string]int)
 	usedc := make(map[string]int)
 	live := []NodeStatus{}
+	// up and cordoned: keeps what it runs (it is in load), gets nothing new
+	// (it is not in live, the placement candidates); drain moves its work
+	held := []NodeStatus{}
 	for _, n := range load_nodes() {
 		if !node_live(n, now) && file_size(sdir()+"/lost/"+n.name) < 0 {
 			write_file(sdir()+"/lost/"+n.name, str(now))
@@ -82,7 +85,21 @@ func schedule() (r) {
 			capm[n.name] = n.mem_capacity
 			capc[n.name] = n.cpu_capacity
 			usedc[n.name] = 0
+		} else if node_live(n, now) {
+			held = append(held, n)
+			load[n.name] = 0
+			used[n.name] = 0
+			capm[n.name] = n.mem_capacity
+			capc[n.name] = n.cpu_capacity
+			usedc[n.name] = 0
 		}
+	}
+	ntaints := make(map[string]string)
+	for _, n := range live {
+		ntaints[n.name] = json(n.taints)
+	}
+	for _, n := range held {
+		ntaints[n.name] = json(n.taints)
 	}
 	for _, a := range want {
 		cur := trim(read_file(sdir() + "/assign/" + a.inst))
@@ -125,7 +142,7 @@ func schedule() (r) {
 			sched_reason(a.inst, mvw)
 			continue
 		}
-		if cur != "" && has(load, cur) && !tolerates(a.pod.tolerations, live[lix[cur]].taints, "NoExecute") {
+		if cur != "" && has(load, cur) && !tolerates(a.pod.tolerations, parse(ntaints[cur], []string{}), "NoExecute") {
 			// a NoExecute taint it does not tolerate: evict, then place again
 			remove(sdir() + "/assign/" + a.inst)
 			emit_event(sdir(), "Warning", "Evicted", a.inst, "node "+cur+" has a NoExecute taint it does not tolerate")

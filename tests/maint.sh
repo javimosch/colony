@@ -23,10 +23,11 @@ $C uncordon b >/dev/null; sleep 0.6
 procs() { pgrep -f "colony-mntest-$$" | wc -l; }
 steady() { p1=$(procs); sleep 0.5; p2=$(procs); [ "$p1" = "$p2" ] && echo $p2 || echo x; }
 before=x; i=0; while [ "$before" = x ] && [ $i -lt 10 ]; do before=$(steady); i=$((i+1)); done
-# what is assigned to a right now (under heavy load a node can miss heartbeats
-# and lose an instance to b before the drain; drain must evict exactly the rest)
-na=$(grep -lx a $T/s/server/assign/w-* 2>/dev/null | wc -l)
-out=$($C drain a); echo "$out" | grep -q "\"evicted\":$na" && [ "$na" -ge 1 ] && ok "drain evicts what was on a ($na)" || ko "drain: $out (assigned to a: $na; events: $(grep -o '"reason":"Node[A-Za-z]*","object":"[ab]"' $T/s/server/events.jsonl | tr '\n' ' '))"
+# cordon keeps running work where it is (it used to move it, like a drain,
+# and the scheduler then raced the drain below and stole some of its count)
+$C cordon a >/dev/null; sleep 1
+[ "$(on a)" -eq 4 ] && [ "$(on b)" -eq 0 ] && ok "cordon does not move running work" || ko "cordon moved: a=$(on a) b=$(on b)"
+out=$($C drain a); echo "$out" | grep -q '"evicted":4' && ok "drain evicts 4" || ko "drain: $out"
 waitfor '[ "$(on b)" -eq 4 ] && [ "$(on a)" -eq 0 ]' && ok "drained instances run on b, none left on a" || ko "after drain a=$(on a) b=$(on b)"
 # a duplicate would never go away, so the count must come back to before
 after=x; i=0; while [ "$after" != "$before" ] && [ $i -lt 10 ]; do sleep 0.3; after=$(steady); i=$((i+1)); done
