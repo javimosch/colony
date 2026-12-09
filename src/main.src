@@ -255,7 +255,7 @@ func help_json() (r) {
 		"\"uninstall\":{\"args\":[],\"flags\":[\"--prefix <dir>\"],\"auth\":false}," +
 		"\"nodes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\",\"--ingress-port <p> (default 0 = off)\"],\"auth\":false}," +
-		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\",\"--tls-cert <pem>\",\"--tls-key <pem>\"],\"auth\":true}," +
+		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\",\"--tls-cert <pem>\",\"--tls-key <pem>\",\"--follow <url> (standby)\",\"--promote-after-ms <n>\",\"--peers <url,url> (the other voters: majority election)\",\"--advertise <url> (this server, as the others reach it)\",\"--lease-ms <n> (default 2000)\",\"--election-ms <min-max> (default 3000-5000)\"],\"auth\":true}," +
 		"\"daemon\":{\"args\":[\"start|stop|status\"],\"flags\":[\"--host <h>\",\"--port <p>\"],\"auth\":false}," +
 		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\",\"--mem-capacity <size>\",\"--cpu-capacity <cores>\",\"--ingress-port <p> (default 0 = off)\",\"--label <k=v> (repeatable)\",\"--taint <k=v:NoSchedule|NoExecute> (repeatable)\",\"--api-port <p> (default 7471, 0 = off)\"],\"auth\":true}," +
 		"\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
@@ -891,6 +891,32 @@ func main() {
 		fu := flag(a, "--follow", "")
 		if fu != "" && index(fu, "http") != 0 {
 			die(80, "invalid_arguments", "--follow needs the primary's URL", "colony serve --port 7471 --follow http://ctl1:7470")
+		}
+		// --peers URL,URL --advertise URL: elect the primary by majority
+		// (the other voters; this server's own URL is --advertise)
+		pe := flag(a, "--peers", "")
+		if pe != "" {
+			for _, u := range split(pe, ",") {
+				if index(trim(u), "http") != 0 {
+					die(80, "invalid_arguments", "--peers lists the other servers' URLs", "colony serve --peers http://ctl2:7470,http://ctl3:7470 --advertise http://ctl1:7470")
+				}
+			}
+			if index(flag(a, "--advertise", ""), "http") != 0 {
+				die(80, "invalid_arguments", "--peers needs --advertise, this server's own URL as the others reach it", "colony serve --peers http://ctl2:7470,http://ctl3:7470 --advertise http://ctl1:7470")
+			}
+			if fu != "" {
+				die(80, "invalid_arguments", "--peers and --follow are different HA modes: pick one", "colony serve --peers ...")
+			}
+		}
+		write_file(sdir()+"/peers", pe)
+		write_file(sdir()+"/advertise", flag(a, "--advertise", ""))
+		write_file(sdir()+"/lease_ms", flag(a, "--lease-ms", "2000"))
+		em := split(flag(a, "--election-ms", "3000-5000"), "-")
+		write_file(sdir()+"/elec_min", em[0])
+		if len(em) > 1 {
+			write_file(sdir()+"/elec_max", em[1])
+		} else {
+			write_file(sdir()+"/elec_max", em[0])
 		}
 		write_file(sdir()+"/follow", fu)
 		write_file(sdir()+"/promote_after", flag(a, "--promote-after-ms", "0"))

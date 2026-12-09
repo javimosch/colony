@@ -449,6 +449,22 @@ func handle(req) (r) {
 			emit_event(sdir(), "Warning", "Fenced", "server", "a node has seen epoch "+query(req, "epoch")+" > "+str(ha_epoch())+": another server is primary; this one stops serving")
 		}
 	}
+	if q_on() {
+		// elections and leases: served in any role; a primary past its lease
+		// serves nothing else (checked on every request, not by a loop)
+		if req.method == "POST" && path_of(req.path) == "/v1/vote" && authed(req) {
+			return q_vote(req)
+		}
+		if req.method == "POST" && path_of(req.path) == "/v1/beat" && authed(req) {
+			return q_beat(req)
+		}
+		if ha_role() == "primary" && !q_lease_ok() && req.path != "/v1/ha" {
+			return jerr("503 Service Unavailable", "lease expired: this primary cannot reach a majority of the servers")
+		}
+		if req.method == "POST" && req.path == "/v1/promote" && authed(req) {
+			return jerr("409 Conflict", "this cluster elects its primary by majority (--peers); promotion by hand is off")
+		}
+	}
 	if ha_role() != "primary" && (authed(req) || hbok) {
 		if req.method == "GET" && req.path == "/v1/replica" && ha_role() == "standby" {
 			return jerr("503 Service Unavailable", "standby")
@@ -1005,7 +1021,14 @@ func run_server(host, port, cert, key) {
 	system("chmod 700 " + shq(home()))
 	ensure_token()
 	mkdir(sdir())
-	if ha_follow() != "" {
+	if q_on() {
+		// a restarted server comes back as a standby and waits to hear a leader
+		write_file(sdir()+"/role", "standby")
+		write_file(sdir()+"/last_beat", str(now_ms()))
+		for _, w := range q_warnings() {
+			eprintln("[serve] warning: " + w)
+		}
+	} else if ha_follow() != "" {
 		write_file(sdir()+"/role", "standby")
 	} else if ha_role() == "stale" {
 		// restarted by hand: it serves again, still fenced by its old epoch
@@ -1040,7 +1063,9 @@ func run_server(host, port, cert, key) {
 	}
 	eprintln("[serve] listening on " + sch + "://" + host + ":" + str(port))
 	go scheduler_loop()
-	if ha_follow() != "" {
+	if q_on() {
+		go q_loop()
+	} else if ha_follow() != "" {
 		go follow_loop(ha_follow(), read_int(sdir()+"/promote_after"))
 	}
 	if ctx != 0 {
@@ -1572,6 +1597,9 @@ func ha_epoch() (r) {
 }
 
 func ha_json() (r) {
+	if q_on() {
+		return "{\"role\":" + json_quote(ha_role()) + ",\"epoch\":" + str(ha_epoch()) + ",\"term\":" + str(ha_epoch()) + ",\"following\":" + json_quote(ha_follow()) + ",\"synced_at\":" + str(read_int(sdir()+"/synced_at")) + ",\"lease_ok\":" + str(ha_role() == "primary" && q_lease_ok()) + ",\"quorum\":" + q_json() + "}"
+	}
 	return "{\"role\":" + json_quote(ha_role()) + ",\"epoch\":" + str(ha_epoch()) + ",\"following\":" + json_quote(ha_follow()) + ",\"synced_at\":" + str(read_int(sdir()+"/synced_at")) + "}"
 }
 
@@ -1611,11 +1639,12 @@ type RFile struct {
 
 type Replica struct {
 	epoch int
+	stamp int
 	files []RFile
 }
 
 func replica_json() (r) {
-	rp := Replica{epoch: ha_epoch(), files: []RFile{}}
+	rp := Replica{epoch: ha_epoch(), stamp: now_ms(), files: []RFile{}}
 	for _, d := range ha_dirs() {
 		for _, f := range list_dir(sdir() + "/" + d) {
 			p := sdir() + "/" + d + "/" + f
@@ -1658,6 +1687,9 @@ func replica_apply(body) (r) {
 		}
 	}
 	write_file(sdir()+"/epoch", str(rp.epoch))
+	// freshness of this copy, for votes: (leader's term, leader's clock)
+	write_file(sdir()+"/snap_term", str(rp.epoch))
+	write_file(sdir()+"/snap_stamp", str(rp.stamp))
 	return true
 }
 

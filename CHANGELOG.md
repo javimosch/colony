@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- HA by majority election (`colony serve --peers ... --advertise ...`, step 1
+  of docs/ha-quorum.md): terms and persisted votes, a primary lease checked on
+  every request (a frozen primary refuses its first request after resuming),
+  voters that refuse while they hear a live leader, candidates compared by
+  (term, snapshot stamp), `--lease-ms` and `--election-ms`, warnings in
+  `colony ha`. A server that cannot reach the others never promotes. State is
+  still copied asynchronously (the last ~500 ms may be lost) and writes are not
+  majority-acknowledged (step 2, open): this is not etcd-level HA.
+
 ## v1.11.0 (2026-12-09) — helm, image VMs, RBAC objects, topology spread
 
 - helm works against colony: install, upgrade, rollback, history, status,

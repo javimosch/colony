@@ -382,6 +382,33 @@ colony promote http://ctl2:7470 # take over by hand
   - `colony promote` on a standby while its primary still runs makes the
     nodes fence that primary.
 
+### Majority election (three servers)
+
+```sh
+# on each of ctl1..ctl3 (own URL in --advertise, the other two in --peers):
+colony serve --port 7470 --advertise http://ctl1:7470 --peers http://ctl2:7470,http://ctl3:7470
+export COLONY_SERVER=http://ctl1:7470,http://ctl2:7470,http://ctl3:7470
+colony ha                       # role, term, lease and warnings of each server
+```
+
+- **Election:** the servers elect one primary by majority, with terms (the
+  epoch) and votes that survive a restart. A server never promotes without a
+  majority, so a server cut off from the others stays a standby however long
+  it waits. `colony promote` is refused in this mode.
+- **Lease:** the primary needs a majority to acknowledge it every few hundred
+  ms, and checks this on **every request**. A primary that was frozen (paused,
+  suspended) past its lease refuses its first request after it resumes (503)
+  and steps down when it hears the newer term. Voters also refuse to vote while
+  they hear a live leader, so a flapping node cannot force elections.
+- **Timeouts:** `--lease-ms` (default 2000) and `--election-ms MIN-MAX`
+  (default 3000-5000, jittered). `colony ha` and the server warn when the lease
+  is not shorter than the minimum election timeout.
+- **What this is not:** state is still copied asynchronously, so a failover can
+  lose the last ~500 ms of acknowledged writes. It prevents two primaries
+  serving at once; it is **not etcd-level HA** (writes are not
+  majority-acknowledged; see docs/ha-quorum.md, step 2, still open).
+  `tests/quorum.sh`.
+
 ## Namespaces and quotas
 
 ```sh

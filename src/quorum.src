@@ -1,0 +1,274 @@
+// ---- HA quorum (docs/ha-quorum.md, step 1) ----
+//
+// `colony serve --peers URL,URL --advertise URL`: the servers elect a primary
+// by majority, with terms (the epoch) and persisted votes. The primary keeps a
+// lease by reaching a majority every few hundred ms and checks it on every
+// request, so a primary frozen past its lease (SIGSTOP, VM pause) refuses its
+// first request after it resumes. State is still copied asynchronously (the
+// last ~500 ms of acknowledged writes can be lost on a failover); this is not
+// etcd-level HA.
+
+func q_on() (r) {
+	return trim(read_file(sdir()+"/peers")) != ""
+}
+
+func q_peers() (r) {
+	r = []string{}
+	for _, u := range split(trim(read_file(sdir()+"/peers")), ",") {
+		if trim(u) != "" {
+			r = append(r, trim(u))
+		}
+	}
+}
+
+// the votes (and acks) that make a majority of all voters, self included
+func q_need() (r) {
+	return (len(q_peers())+1)/2 + 1
+}
+
+func q_num(file, dflt) (r) {
+	v := read_int(sdir() + "/" + file)
+	if v <= 0 {
+		return dflt
+	}
+	return v
+}
+
+func q_lease_ms() (r) {
+	return q_num("lease_ms", 2000)
+}
+
+func q_emin() (r) {
+	return q_num("elec_min", 3000)
+}
+
+func q_emax() (r) {
+	return q_num("elec_max", 5000)
+}
+
+func q_self() (r) {
+	return trim(read_file(sdir() + "/advertise"))
+}
+
+// the primary's lease: a majority acknowledged within lease_ms. Checked per
+// request, not only by the renewal loop.
+func q_lease_ok() (r) {
+	return now_ms()-read_int(sdir()+"/lease_at") <= q_lease_ms()
+}
+
+func q_warnings() (r) {
+	r = []string{}
+	if q_lease_ms() >= q_emin() {
+		r = append(r, "lease_ms ("+str(q_lease_ms())+") >= the minimum election timeout ("+str(q_emin())+"): an old primary may still serve when a new one is elected; make the lease shorter")
+	}
+	if q_emax() < q_emin() {
+		r = append(r, "the election range is empty (max < min)")
+	}
+	if (len(q_peers())+1)%2 == 0 {
+		r = append(r, "an even number of voters ("+str(len(q_peers())+1)+"): one more voter adds no fault tolerance")
+	}
+}
+
+func q_json() (r) {
+	last := read_int(sdir() + "/last_beat")
+	return "{\"peers\":" + json(q_peers()) + ",\"advertise\":" + json_quote(q_self()) + ",\"need\":" + str(q_need()) + ",\"lease_ms\":" + str(q_lease_ms()) + ",\"election_ms\":[" + str(q_emin()) + "," + str(q_emax()) + "],\"lease_age_ms\":" + str(now_ms()-read_int(sdir()+"/lease_at")) + ",\"leader_beat_age_ms\":" + str(now_ms()-last) + ",\"leader\":" + json_quote(trim(read_file(sdir()+"/leader_url"))) + ",\"voted\":" + json_quote(trim(read_file(sdir()+"/voted"))) + ",\"warnings\":" + json(q_warnings()) + "}"
+}
+
+// write a small state file and flush it: terms and votes must survive a crash
+func q_persist(name, v) {
+	p := sdir() + "/" + name
+	write_file(p, v)
+	fsync(p)
+}
+
+// POST path to every peer at once, each bounded to 0.5 s; one body per peer
+// ("" for no answer). The token travels in a 0600 header file, not argv.
+func q_post(tag, path) (r) {
+	ps := q_peers()
+	d := home() + "/haq"
+	mkdir(d)
+	hdr := d + "/hdr"
+	system("umask 077 && printf 'Authorization: Bearer %s\\n' " + shq(token()) + " > " + shq(hdr))
+	c := "i=0; "
+	for _, u := range ps {
+		c = c + "(curl -s -m 0.5 -X POST -H @" + shq(hdr) + " " + shq(u+path) + " > " + shq(d+"/"+tag+".") + "$i 2>/dev/null) & i=$((i+1)); "
+	}
+	c = c + "wait"
+	system("rm -f " + shq(d) + "/" + tag + ".* 2>/dev/null")
+	system("sh -c " + shq(c))
+	r = []string{}
+	for i, _ := range ps {
+		r = append(r, read_file(d+"/"+tag+"."+str(i)))
+	}
+}
+
+func q_set_standby(term, why) {
+	if term > ha_epoch() {
+		q_persist("epoch", str(term))
+	}
+	if ha_role() != "standby" {
+		write_file(sdir()+"/role", "standby")
+		emit_event(sdir(), "Warning", "SteppedDown", "server", "now a standby at term "+str(ha_epoch())+" ("+why+")")
+	}
+}
+
+// the primary heard from nobody newer: renew the lease by a majority of acks
+func q_lead_round() {
+	t := ha_epoch()
+	start := now_ms()
+	bodies := q_post("beat", "/v1/beat?term="+str(t)+"&leader="+url_encode(q_self()))
+	acks := 1
+	for _, b := range bodies {
+		if json_valid(b) {
+			bt := parse_int(q_js(b, ".term"))
+			if contains(b, "\"ok\":true") {
+				acks = acks + 1
+			} else if bt > t {
+				q_set_standby(bt, "a peer is at term "+str(bt))
+				return
+			}
+		}
+	}
+	if acks >= q_need() {
+		write_file(sdir()+"/lease_at", str(start))
+	}
+}
+
+func q_js(b, path) (r) {
+	v, e := json_get(b, path)
+	if e != "" {
+		return ""
+	}
+	return trim(v)
+}
+
+// a heartbeat from a primary: follow it if its term is not older than ours
+func q_beat(req) (r) {
+	t := parse_int(query(req, "term"))
+	mine := ha_epoch()
+	if t < mine || ha_role() == "primary" && t == mine {
+		return response("409 Conflict", "application/json", "{\"ok\":false,\"term\":"+str(mine)+"}")
+	}
+	if ha_role() != "standby" {
+		q_set_standby(t, "a primary at term "+str(t)+" is heard")
+	}
+	if t > mine {
+		q_persist("epoch", str(t))
+	}
+	write_file(sdir()+"/last_beat", str(now_ms()))
+	write_file(sdir()+"/leader_url", query(req, "leader"))
+	write_file(sdir()+"/follow", query(req, "leader"))
+	return ok_json("{\"ok\":true,\"term\":" + str(t) + "}")
+}
+
+// a candidate asks for a vote: only for a higher term, once per term, while no
+// live leader is heard (a flapping node cannot force elections), and only if
+// its copy of the state is at least as fresh as ours, as (term, stamp)
+func q_vote(req) (r) {
+	t := parse_int(query(req, "term"))
+	st := parse_int(query(req, "st"))
+	ss := parse_int(query(req, "ss"))
+	mine := ha_epoch()
+	no := "{\"granted\":false,\"term\":" + str(mine) + "}"
+	if t <= mine || t <= parse_int(split(trim(read_file(sdir()+"/voted"))+" ", " ")[0]) {
+		return ok_json(no)
+	}
+	if ha_role() == "primary" && q_lease_ok() {
+		return ok_json(no)
+	}
+	if ha_role() != "primary" && now_ms()-read_int(sdir()+"/last_beat") < q_emin() {
+		return ok_json(no)
+	}
+	wasprim := ha_role() == "primary"
+	// a higher term is adopted even when the vote is refused for staleness
+	// (as in Raft): the stale candidate's term must not block the fresher one
+	if t > mine {
+		q_set_standby(t, "a candidate at term "+str(t))
+	}
+	mt := read_int(sdir() + "/snap_term")
+	ms := read_int(sdir() + "/snap_stamp")
+	if wasprim {
+		mt = mine
+		ms = now_ms()
+	}
+	if st < mt || st == mt && ss < ms {
+		return ok_json(no)
+	}
+	q_persist("voted", str(t)+" "+query(req, "cand"))
+	q_set_standby(t, "voted for "+query(req, "cand")+" at term "+str(t))
+	write_file(sdir()+"/last_beat", str(now_ms()))
+	return ok_json("{\"granted\":true,\"term\":" + str(t) + "}")
+}
+
+// the election: persist the new term and our own vote first, then ask
+func q_elect() {
+	t := ha_epoch() + 1
+	q_persist("epoch", str(t))
+	q_persist("voted", str(t)+" "+q_self())
+	bodies := q_post("vote", "/v1/vote?term="+str(t)+"&cand="+url_encode(q_self())+"&st="+str(read_int(sdir()+"/snap_term"))+"&ss="+str(read_int(sdir()+"/snap_stamp")))
+	votes := 1
+	for _, b := range bodies {
+		if json_valid(b) && contains(b, "\"granted\":true") {
+			votes = votes + 1
+		}
+	}
+	if votes >= q_need() && ha_epoch() == t {
+		write_file(sdir()+"/lease_at", str(now_ms()))
+		write_file(sdir()+"/role", "primary")
+		write_file(sdir()+"/follow", "")
+		emit_event(sdir(), "Warning", "Promoted", "server", "now primary at term "+str(t)+" (elected by "+str(votes)+" of "+str(len(q_peers())+1)+")")
+	}
+}
+
+// a standby: copy the leader's state while it is heard; elect after a random
+// silence of emin..emax
+func q_follow_tick(tried) (r) {
+	last := read_int(sdir() + "/last_beat")
+	if now_ms()-last < q_emin() {
+		url := trim(read_file(sdir() + "/leader_url"))
+		if url != "" {
+			// bounded: http_request has no timeout, and a frozen leader must not
+			// keep this loop from reaching its election check
+			d := home() + "/haq"
+			mkdir(d)
+			system("umask 077 && printf 'Authorization: Bearer %s\\n' " + shq(token()) + " > " + shq(d+"/hdr2"))
+			code, _, _ := exec("curl -s -m 2 -f -H @" + shq(d+"/hdr2") + " -o " + shq(d+"/replica.json") + " " + shq(url+"/v1/replica"))
+			if code == 0 && replica_apply(read_file(d+"/replica.json")) {
+				write_file(sdir()+"/synced_at", str(now_ms()))
+			}
+		}
+		return tried
+	}
+	span := q_emax() - q_emin()
+	if span <= 0 {
+		span = 1
+	}
+	wait := q_emin() + (now_ms()+my_pid()*7919)%span
+	base := last
+	if tried > base {
+		base = tried
+	}
+	if now_ms()-base >= wait {
+		q_elect()
+		return now_ms()
+	}
+	return tried
+}
+
+func q_loop() {
+	write_file(sdir()+"/last_beat", str(now_ms()))
+	tried := 0
+	for true {
+		arena {
+			if ha_role() == "stale" {
+				write_file(sdir()+"/role", "standby")
+			}
+			if ha_role() == "primary" {
+				q_lead_round()
+			} else {
+				tried = q_follow_tick(tried)
+			}
+		}
+		sleep(250)
+	}
+}
