@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v1.11.0 (2026-12-09) — helm, image VMs, RBAC objects, topology spread
 
 - helm works against colony: install, upgrade, rollback, history, status,
   list, uninstall. New: Services and ServiceAccounts in the Kubernetes API,
