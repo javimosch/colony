@@ -1,0 +1,384 @@
+// Step 2a of docs/ha-quorum-step2.md: majority-acknowledged writes for the
+// state that guards data (volumes/, vmove/, vdelete/, vsnap/), through a log
+// of file operations. With --sync-writes (and --peers) a write is applied and
+// acknowledged only once a majority has the entry on disk. Without it st_tx
+// just applies the operations, as the code did before.
+//
+// Layout under the server state dir:
+//   log/<10-digit index>   {"t":term,"i":index,"ops":[{"k":"put|del","p":path,"c":content}]}
+//   log_commit             highest committed index
+//   log_applied            highest index applied to the state files
+//   sl_ready               term whose no-op has committed (a new leader serves
+//                          nothing before that: its state is only as fresh as
+//                          its commit index)
+//
+// The commit rule (Raft 5.4.2): the leader counts acks only for an entry of its
+// own term; older-term entries commit with it, via the no-op written on election.
+
+type LOp struct {
+	k string
+	p string
+	c string
+}
+
+type LEnt struct {
+	t int
+	i int
+	ops []LOp
+}
+
+type LBatch struct {
+	ents []LEnt
+}
+
+func sl_on() (r) {
+	return q_on() && file_size(sdir()+"/sync_writes") >= 0
+}
+
+// the directories whose state moves through the log
+func sl_dirs() (r) {
+	return []string{"volumes", "vmove", "vdelete", "vsnap"}
+}
+
+func sl_is_dir(d) (r) {
+	for _, x := range sl_dirs() {
+		if x == d {
+			return true
+		}
+	}
+	return false
+}
+
+func sl_logdir() (r) {
+	return sdir() + "/log"
+}
+
+func sl_name(i) (r) {
+	s := str(i)
+	for len(s) < 10 {
+		s = "0" + s
+	}
+	return s
+}
+
+func sl_get(i) (r) {
+	if i <= 0 {
+		return LEnt{t: 0, i: 0, ops: []LOp{}}
+	}
+	b := read_file(sl_logdir() + "/" + sl_name(i))
+	if !json_valid(b) {
+		return LEnt{t: 0, i: 0, ops: []LOp{}}
+	}
+	return parse(b, LEnt{})
+}
+
+// highest index in the log
+func sl_last() (r) {
+	m := 0
+	for _, f := range list_dir(sl_logdir()) {
+		if len(f) == 10 {
+			n := parse_int(f)
+			if n > m {
+				m = n
+			}
+		}
+	}
+	return m
+}
+
+func sl_put(e) {
+	mkdir(sl_logdir())
+	durable_write(sl_logdir()+"/"+sl_name(e.i), json(e))
+}
+
+// drop every entry from index i on (a conflicting suffix of an old leader)
+func sl_truncate_from(i) {
+	for _, f := range list_dir(sl_logdir()) {
+		if len(f) == 10 && parse_int(f) >= i {
+			remove(sl_logdir() + "/" + f)
+		}
+	}
+}
+
+func op_put(p, c) (r) {
+	return LOp{k: "put", p: p, c: c}
+}
+
+func op_del(p) (r) {
+	return LOp{k: "del", p: p, c: ""}
+}
+
+// the only place that writes the guarded state: idempotent, so replaying an
+// entry (after a crash between apply and the applied marker) is harmless
+func sl_apply_ops(ops) {
+	for _, o := range ops {
+		segs := split(o.p, "/")
+		if len(segs) != 2 || !sl_is_dir(segs[0]) || !ha_name_ok(segs[1]) {
+			continue
+		}
+		path := sdir() + "/" + o.p
+		if o.k == "put" {
+			mkdir(sdir() + "/" + segs[0])
+			durable_write(path, o.c)
+		} else if o.k == "del" {
+			remove(path)
+		}
+	}
+}
+
+func sl_apply_upto(c) {
+	a := read_int(sdir() + "/log_applied")
+	for a < c {
+		e := sl_get(a + 1)
+		if e.i != a+1 {
+			break
+		}
+		sl_apply_ops(e.ops)
+		a = a + 1
+		q_persist("log_applied", str(a))
+	}
+}
+
+// serialize the writers of the log in this process: mkdir is atomic
+func sl_lock() (r) {
+	d := sdir() + "/log.lock"
+	i := 0
+	for i < 400 {
+		if system("mkdir "+shq(d)+" 2>/dev/null") == 0 {
+			return true
+		}
+		sleep(15)
+		i = i + 1
+	}
+	// a lock older than any request is a crash leftover: take it over
+	system("rmdir " + shq(d) + " 2>/dev/null")
+	return system("mkdir "+shq(d)+" 2>/dev/null") == 0
+}
+
+func sl_unlock() {
+	system("rmdir " + shq(sdir()+"/log.lock") + " 2>/dev/null")
+}
+
+func sl_ready() (r) {
+	return read_int(sdir()+"/sl_ready") == ha_epoch()
+}
+
+func sl_hdrs() (r) {
+	return []string{"Authorization: Bearer " + token(), "Content-Type: application/json"}
+}
+
+// send entries prev+1.. to one peer (catching it up); true when it has them
+func sl_push(url, prev, upto, commit) (r) {
+	ents := []LEnt{}
+	i := prev + 1
+	for i <= upto {
+		ents = append(ents, sl_get(i))
+		i = i + 1
+	}
+	pe := sl_get(prev)
+	path := "/v1/append?term=" + str(ha_epoch()) + "&leader=" + url_encode(q_self()) + "&prev=" + str(prev) + "&prevt=" + str(pe.t) + "&commit=" + str(commit)
+	st, b, err := http_to("slp", "POST", url+path, sl_hdrs(), json(LBatch{ents: ents}), 3)
+	if err != "" || st != 200 {
+		return false
+	}
+	return contains(b, "\"ok\":true") && parse_int(q_js(b, ".last")) >= upto
+}
+
+// replicate entry e to the peers in parallel; catch up those that miss
+// earlier entries; true when a majority (ourselves included) has it
+func sl_replicate(e) (r) {
+	commit := read_int(sdir() + "/log_commit")
+	pe := sl_get(e.i - 1)
+	d := home() + "/haq"
+	mkdir(d)
+	// not named app.*: q_post2 clears "<tag>.*" before it sends
+	bf := d + "/appbody"
+	system("umask 077 && : > " + shq(bf))
+	write_file(bf, json(LBatch{ents: []LEnt{e}}))
+	path := "/v1/append?term=" + str(e.t) + "&leader=" + url_encode(q_self()) + "&prev=" + str(e.i-1) + "&prevt=" + str(pe.t) + "&commit=" + str(commit)
+	bodies := q_post2("app", path, bf, "1")
+	acks := 1
+	ps := q_peers()
+	for k, b := range bodies {
+		if !json_valid(b) {
+			continue
+		}
+		// an ack counts only if the follower says it holds this entry: an ok that
+		// did not append (an empty body, a gap) must never be taken for a copy
+		if contains(b, "\"ok\":true") && parse_int(q_js(b, ".last")) >= e.i {
+			acks = acks + 1
+		} else if parse_int(q_js(b, ".term")) > e.t {
+			q_set_standby(parse_int(q_js(b, ".term")), "a peer is at a higher term")
+			return false
+		} else {
+			// it is behind (or holds a conflicting suffix): resend from its last
+			last := parse_int(q_js(b, ".last"))
+			if last < e.i && sl_push(ps[k], last, e.i, commit) {
+				acks = acks + 1
+			}
+		}
+	}
+	return acks >= q_need()
+}
+
+// st_tx: the guarded-state write. "" on success, else why not. A failure of
+// "no majority" does NOT mean the write did not happen: the entry may be on a
+// minority and a later leader may finish it, so callers answer 503 (unknown).
+func st_tx(ops) (r) {
+	if !sl_on() {
+		sl_apply_ops(ops)
+		return ""
+	}
+	if ha_role() != "primary" || !q_lease_ok() {
+		return "not the primary"
+	}
+	if !sl_lock() {
+		return "log busy"
+	}
+	e := LEnt{t: ha_epoch(), i: sl_last() + 1, ops: ops}
+	sl_put(e)
+	if !sl_replicate(e) {
+		sl_unlock()
+		return "no majority"
+	}
+	if ha_role() != "primary" {
+		sl_unlock()
+		return "stepped down"
+	}
+	// e is of our own term and a majority holds it: it and everything before it commit
+	q_persist("log_commit", str(e.i))
+	sl_apply_upto(e.i)
+	if len(ops) == 0 {
+		q_persist("sl_ready", str(e.t))
+	}
+	sl_unlock()
+	return ""
+}
+
+func st_put(p, c) (r) {
+	return st_tx([]LOp{op_put(p, c)})
+}
+
+func st_del(p) (r) {
+	return st_tx([]LOp{op_del(p)})
+}
+
+// a new leader's first write: commits the older-term entries indirectly and
+// tells it the true commit index. Until it has committed nothing is served.
+func sl_ensure_ready() (r) {
+	if !sl_on() || ha_role() != "primary" || sl_ready() {
+		return true
+	}
+	return st_tx([]LOp{}) == ""
+}
+
+// POST /v1/append?term&leader&prev&prevt&commit  body {"ents":[...]}
+func sl_append(req) (r) {
+	t := parse_int(query(req, "term"))
+	mine := ha_epoch()
+	if t < mine || ha_role() == "primary" && t == mine {
+		return response("409 Conflict", "application/json", "{\"ok\":false,\"term\":"+str(mine)+"}")
+	}
+	if ha_role() != "standby" {
+		q_set_standby(t, "a primary at term "+str(t)+" is heard")
+	}
+	if t > mine {
+		q_persist("epoch", str(t))
+	}
+	write_file(sdir()+"/last_beat", str(now_ms()))
+	write_file(sdir()+"/leader_url", query(req, "leader"))
+	write_file(sdir()+"/follow", query(req, "leader"))
+	if !sl_lock() {
+		return ok_json("{\"ok\":false,\"term\":" + str(t) + ",\"last\":0}")
+	}
+	prev := parse_int(query(req, "prev"))
+	prevt := parse_int(query(req, "prevt"))
+	if prev > 0 {
+		pe := sl_get(prev)
+		if pe.i != prev {
+			l := sl_last()
+			sl_unlock()
+			return ok_json("{\"ok\":false,\"term\":" + str(t) + ",\"last\":" + str(l) + "}")
+		}
+		if pe.t != prevt {
+			// our entry at prev is from another leader: drop it and what follows
+			sl_truncate_from(prev)
+			sl_unlock()
+			return ok_json("{\"ok\":false,\"term\":" + str(t) + ",\"last\":" + str(prev-1) + "}")
+		}
+	}
+	b := LBatch{ents: []LEnt{}}
+	if json_valid(req.body) {
+		b = parse(req.body, LBatch{})
+	}
+	for _, e := range b.ents {
+		x := sl_get(e.i)
+		if x.i == e.i && x.t != e.t {
+			sl_truncate_from(e.i)
+			x = LEnt{t: 0, i: 0, ops: []LOp{}}
+		}
+		if x.i != e.i {
+			sl_put(e)
+		}
+	}
+	sl_note_commit(req, prev+len(b.ents))
+	l := sl_last()
+	sl_unlock()
+	return ok_json("{\"ok\":true,\"term\":" + str(t) + ",\"last\":" + str(l) + "}")
+}
+
+// the leader's commit index, trusted up to idx (an index whose entry matched
+// the leader's, so everything before it does too)
+func sl_note_commit(req, verified) {
+	c := parse_int(query(req, "commit"))
+	if c > verified {
+		c = verified
+	}
+	if c > sl_last() {
+		c = sl_last()
+	}
+	if c > read_int(sdir() + "/log_commit") {
+		q_persist("log_commit", str(c))
+	}
+	sl_apply_upto(read_int(sdir() + "/log_commit"))
+}
+
+// a heartbeat carries the leader's last index and its term, and its commit:
+// the commit is trusted only if our entry at that index is the leader's
+func sl_beat_commit(req) {
+	if !sl_on() {
+		return
+	}
+	prev := parse_int(query(req, "prev"))
+	prevt := parse_int(query(req, "prevt"))
+	if prev <= 0 || !sl_lock() {
+		return
+	}
+	pe := sl_get(prev)
+	if pe.i == prev && pe.t == prevt {
+		sl_note_commit(req, prev)
+	}
+	sl_unlock()
+}
+
+// what a candidate or voter compares: (term of last entry, last index)
+func sl_last_term() (r) {
+	return sl_get(sl_last()).t
+}
+
+func sl_bool(b) (r) {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+func sl_json() (r) {
+	return "{\"on\":" + sl_bool(sl_on()) + ",\"last\":" + str(sl_last()) + ",\"commit\":" + str(read_int(sdir()+"/log_commit")) + ",\"applied\":" + str(read_int(sdir()+"/log_applied")) + ",\"ready\":" + sl_bool(sl_ready()) + "}"
+}
+
+// the answer when a guarded write is not confirmed: 503 means "unknown", not
+// "failed" (the entry may sit on a minority and a later leader may finish it)
+func sl_fail(why) (r) {
+	return jerr("503 Service Unavailable", "write not confirmed ("+why+"): it may or may not have taken effect; retry")
+}

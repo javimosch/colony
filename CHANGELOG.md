@@ -10,6 +10,16 @@
   `colony ha`. A server that cannot reach the others never promotes. State is
   still copied asynchronously (the last ~500 ms may be lost) and writes are not
   majority-acknowledged (step 2, open): this is not etcd-level HA.
+- `--sync-writes` (step 2a of docs/ha-quorum-step2.md): volume bindings and
+  the move/delete/snapshot markers go through a replicated log of file
+  operations, acknowledged by a majority before they take effect; a new leader
+  commits a no-op before serving (Raft 5.4.2); votes compare the last log
+  entry; followers are caught up on heartbeats; a 503 means "unknown". A server
+  refuses to start with the flag if a peer lacks `/v1/append`. Everything else
+  is still copied asynchronously (step 2b).
+- Bounded peer and node calls (`http_request` has no timeout: `colony ha`
+  hung against a frozen server), a stable election timer, and tests that no
+  longer leak their `cell run` jails (`tests/reap`).
 
 ## v1.11.0 (2026-12-09) — helm, image VMs, RBAC objects, topology spread
 

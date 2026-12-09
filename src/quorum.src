@@ -84,6 +84,11 @@ func q_persist(name, v) {
 // POST path to every peer at once, each bounded to 0.5 s; one body per peer
 // ("" for no answer). The token travels in a 0600 header file, not argv.
 func q_post(tag, path) (r) {
+	return q_post2(tag, path, "", "0.5")
+}
+
+// as q_post, with a body file (empty: none) and a per-call limit in seconds
+func q_post2(tag, path, bodyfile, secs) (r) {
 	ps := q_peers()
 	d := home() + "/haq"
 	mkdir(d)
@@ -91,7 +96,11 @@ func q_post(tag, path) (r) {
 	system("umask 077 && printf 'Authorization: Bearer %s\\n' " + shq(token()) + " > " + shq(hdr))
 	c := "i=0; "
 	for _, u := range ps {
-		c = c + "(curl -s -m 0.5 -X POST -H @" + shq(hdr) + " " + shq(u+path) + " > " + shq(d+"/"+tag+".") + "$i 2>/dev/null) & i=$((i+1)); "
+		extra := ""
+		if bodyfile != "" {
+			extra = " --data-binary @" + shq(bodyfile)
+		}
+		c = c + "(curl -s -m " + secs + " -X POST -H @" + shq(hdr) + extra + " " + shq(u+path) + " > " + shq(d+"/"+tag+".") + "$i 2>/dev/null) & i=$((i+1)); "
 	}
 	c = c + "wait"
 	system("rm -f " + shq(d) + "/" + tag + ".* 2>/dev/null")
@@ -116,13 +125,28 @@ func q_set_standby(term, why) {
 func q_lead_round() {
 	t := ha_epoch()
 	start := now_ms()
-	bodies := q_post("beat", "/v1/beat?term="+str(t)+"&leader="+url_encode(q_self()))
+	lp := ""
+	if sl_on() {
+		ll := sl_last()
+		lp = "&prev=" + str(ll) + "&prevt=" + str(sl_get(ll).t) + "&commit=" + str(read_int(sdir()+"/log_commit"))
+	}
+	bodies := q_post("beat", "/v1/beat?term="+str(t)+"&leader="+url_encode(q_self())+lp)
 	acks := 1
-	for _, b := range bodies {
+	ps := q_peers()
+	for k, b := range bodies {
 		if json_valid(b) {
 			bt := parse_int(q_js(b, ".term"))
 			if contains(b, "\"ok\":true") {
 				acks = acks + 1
+				// a follower that missed entries (it was down, or a write was
+				// not sent to it) is caught up here, not only on the next write
+				if sl_on() {
+					fl := parse_int(q_js(b, ".last"))
+					ml := sl_last()
+					if fl < ml {
+						sl_push(ps[k], fl, ml, read_int(sdir()+"/log_commit"))
+					}
+				}
 			} else if bt > t {
 				q_set_standby(bt, "a peer is at term "+str(bt))
 				return
@@ -158,7 +182,8 @@ func q_beat(req) (r) {
 	write_file(sdir()+"/last_beat", str(now_ms()))
 	write_file(sdir()+"/leader_url", query(req, "leader"))
 	write_file(sdir()+"/follow", query(req, "leader"))
-	return ok_json("{\"ok\":true,\"term\":" + str(t) + "}")
+	sl_beat_commit(req)
+	return ok_json("{\"ok\":true,\"term\":" + str(t) + ",\"last\":" + str(sl_last()) + "}")
 }
 
 // a candidate asks for a vote: only for a higher term, once per term, while no
@@ -191,7 +216,16 @@ func q_vote(req) (r) {
 		mt = mine
 		ms = now_ms()
 	}
-	if st < mt || st == mt && ss < ms {
+	if sl_on() {
+		// with a log, freshness is (term of the last entry, last index): an
+		// elected leader then holds every committed entry
+		lt := parse_int(query(req, "lt"))
+		li := parse_int(query(req, "li"))
+		mlt := sl_last_term()
+		if lt < mlt || lt == mlt && li < sl_last() {
+			return ok_json(no)
+		}
+	} else if st < mt || st == mt && ss < ms {
 		return ok_json(no)
 	}
 	q_persist("voted", str(t)+" "+query(req, "cand"))
@@ -205,7 +239,7 @@ func q_elect() {
 	t := ha_epoch() + 1
 	q_persist("epoch", str(t))
 	q_persist("voted", str(t)+" "+q_self())
-	bodies := q_post("vote", "/v1/vote?term="+str(t)+"&cand="+url_encode(q_self())+"&st="+str(read_int(sdir()+"/snap_term"))+"&ss="+str(read_int(sdir()+"/snap_stamp")))
+	bodies := q_post("vote", "/v1/vote?term="+str(t)+"&cand="+url_encode(q_self())+"&st="+str(read_int(sdir()+"/snap_term"))+"&ss="+str(read_int(sdir()+"/snap_stamp"))+"&lt="+str(sl_last_term())+"&li="+str(sl_last()))
 	votes := 1
 	for _, b := range bodies {
 		if json_valid(b) && contains(b, "\"granted\":true") {
@@ -217,6 +251,8 @@ func q_elect() {
 		write_file(sdir()+"/role", "primary")
 		write_file(sdir()+"/follow", "")
 		emit_event(sdir(), "Warning", "Promoted", "server", "now primary at term "+str(t)+" (elected by "+str(votes)+" of "+str(len(q_peers())+1)+")")
+		// the no-op: commits older-term entries and gives the true commit index
+		sl_ensure_ready()
 	}
 }
 
@@ -284,7 +320,9 @@ func q_loop() {
 func http_to(tag, method, url, headers, body, secs) (st, out, err) {
 	d := home() + "/haq"
 	mkdir(d)
-	t := d + "/h-" + str(my_pid()) + "-"
+	// unique per call: goroutines of this process (a heartbeat catch-up and a
+	// write's) must never share scratch files and read each other's answers
+	t := d + "/h-" + to_hex(rand_bytes(6)) + "-"
 	for _, ch := range split(tag, "") {
 		if contains("abcdefghijklmnopqrstuvwxyz0123456789-", ch) {
 			t = t + ch

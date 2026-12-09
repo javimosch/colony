@@ -10,7 +10,18 @@ failover while a majority survives", the property etcd gives k3s.
 
 Status: the file-operation log was accepted in review. It is built behind
 `--sync-writes`, in two releases: **2a** (volume placement) first, then **2b**
-(everything else). Nothing here is built yet.
+(everything else). **2a is built** (`src/synclog.src`, `tests/synclog.sh`);
+2b is not.
+
+2a findings worth keeping: (1) acks must count only if the follower reports
+`last >= entry index`; an `ok` for an empty batch once let a leader commit
+entries no follower held (found by the acknowledged-write test); (2) the new
+leader's no-op has to commit before it serves or runs its scheduler, or it
+acts on state older than its commit index; (3) a follower that missed entries
+is caught up on heartbeats, not only on the next write; (4) concurrent
+goroutines must not share scratch files in the HTTP helper. The snapshot
+"queue" is the `vsnap/` markers; everything under `volumes/`, `vmove/`,
+`vdelete/`, `vsnap/` is written only through `st_tx`.
 
 ## What has to be replicated
 

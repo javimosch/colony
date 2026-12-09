@@ -255,7 +255,7 @@ func help_json() (r) {
 		"\"uninstall\":{\"args\":[],\"flags\":[\"--prefix <dir>\"],\"auth\":false}," +
 		"\"nodes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\",\"--ingress-port <p> (default 0 = off)\"],\"auth\":false}," +
-		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\",\"--tls-cert <pem>\",\"--tls-key <pem>\",\"--follow <url> (standby)\",\"--promote-after-ms <n>\",\"--peers <url,url> (the other voters: majority election)\",\"--advertise <url> (this server, as the others reach it)\",\"--lease-ms <n> (default 2000)\",\"--election-ms <min-max> (default 3000-5000)\"],\"auth\":true}," +
+		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\",\"--tls-cert <pem>\",\"--tls-key <pem>\",\"--follow <url> (standby)\",\"--promote-after-ms <n>\",\"--peers <url,url> (the other voters: majority election)\",\"--advertise <url> (this server, as the others reach it)\",\"--lease-ms <n> (default 2000)\",\"--election-ms <min-max> (default 3000-5000)\",\"--sync-writes (volume placement acknowledged by a majority; needs --peers)\"],\"auth\":true}," +
 		"\"daemon\":{\"args\":[\"start|stop|status\"],\"flags\":[\"--host <h>\",\"--port <p>\"],\"auth\":false}," +
 		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\",\"--mem-capacity <size>\",\"--cpu-capacity <cores>\",\"--ingress-port <p> (default 0 = off)\",\"--label <k=v> (repeatable)\",\"--taint <k=v:NoSchedule|NoExecute> (repeatable)\",\"--api-port <p> (default 7471, 0 = off)\"],\"auth\":true}," +
 		"\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
@@ -908,6 +908,26 @@ func main() {
 				die(80, "invalid_arguments", "--peers and --follow are different HA modes: pick one", "colony serve --peers ...")
 			}
 		}
+		// --sync-writes: volume placement is majority-acknowledged (step 2a). A peer
+		// without /v1/append cannot protect those writes: refuse to start rather
+		// than acknowledge writes that could be lost (an unreachable peer is fine:
+		// it may simply not be up yet)
+		sw := has_arg(a, "--sync-writes")
+		if sw && pe == "" {
+			die(80, "invalid_arguments", "--sync-writes needs --peers", "colony serve --peers ... --advertise ... --sync-writes")
+		}
+		if sw {
+			for _, u := range split(pe, ",") {
+				pst, _, perr := http_to("probe", "GET", trim(u)+"/v1/append", auth_headers(), "", 2)
+				if perr == "" && pst == 404 {
+					die(80, "peer_lacks_sync_writes", trim(u)+" does not know /v1/append (an older colony): its writes would not be protected", "upgrade every server, then start with --sync-writes")
+				}
+			}
+			write_file(sdir()+"/sync_writes", "1")
+		} else {
+			remove(sdir() + "/sync_writes")
+		}
+		system("rmdir " + shq(sdir()+"/log.lock") + " 2>/dev/null")
 		write_file(sdir()+"/peers", pe)
 		write_file(sdir()+"/advertise", flag(a, "--advertise", ""))
 		write_file(sdir()+"/lease_ms", flag(a, "--lease-ms", "2000"))

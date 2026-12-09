@@ -287,11 +287,19 @@ func schedule() (r) {
 			continue
 		}
 		sched_reason(a.inst, "")
+		bound := true
 		for _, vn := range vol_names(a.pod, a.inst) {
 			if trim(read_file(sdir()+"/volumes/"+vn)) == "" {
-				write_file(sdir()+"/volumes/"+vn, best)
-				emit_event(sdir(), "Normal", "VolumeBound", vn, "volume lives on "+best+" from now on")
+				if st_put("volumes/"+vn, best) != "" {
+					bound = false
+				} else {
+					emit_event(sdir(), "Normal", "VolumeBound", vn, "volume lives on "+best+" from now on")
+				}
 			}
+		}
+		if !bound {
+			// not committed by a majority: place nothing now, try next round
+			continue
 		}
 		write_file(sdir()+"/assign/"+a.inst, best)
 		emit_event(sdir(), "Normal", "Scheduled", a.inst, "placed on "+best)
@@ -458,8 +466,17 @@ func handle(req) (r) {
 		if req.method == "POST" && path_of(req.path) == "/v1/beat" && authed(req) {
 			return q_beat(req)
 		}
+		if req.method == "POST" && path_of(req.path) == "/v1/append" && authed(req) {
+			return sl_append(req)
+		}
+		if req.method == "GET" && path_of(req.path) == "/v1/append" && authed(req) {
+			return ok_json("{\"append\":true}")
+		}
 		if ha_role() == "primary" && !q_lease_ok() && req.path != "/v1/ha" {
 			return jerr("503 Service Unavailable", "lease expired: this primary cannot reach a majority of the servers")
+		}
+		if !sl_ensure_ready() && req.path != "/v1/ha" {
+			return jerr("503 Service Unavailable", "this primary has no majority yet to commit its term")
 		}
 		if req.method == "POST" && req.path == "/v1/promote" && authed(req) {
 			return jerr("409 Conflict", "this cluster elects its primary by majority (--peers); promotion by hand is off")
@@ -617,9 +634,10 @@ func handle(req) (r) {
 			if len(us) > 0 {
 				return jerr("409 Conflict", "volume "+vn+" is used by "+join(us, ", ")+": delete or change those pods first")
 			}
-			mkdir(sdir() + "/vdelete")
-			write_file(sdir()+"/vdelete/"+vn+"@"+holder, str(now_ms()))
-			remove(sdir() + "/volumes/" + vn)
+			werr := st_tx([]LOp{op_put("vdelete/"+vn+"@"+holder, str(now_ms())), op_del("volumes/" + vn)})
+			if werr != "" {
+				return sl_fail(werr)
+			}
 			emit_event(sdir(), "Warning", "VolumeDeleted", vn, "its data on "+holder+" is being removed")
 			return ok_json("{\"ok\":true,\"deleted\":" + json_quote(vn) + ",\"node\":" + json_quote(holder) + "}")
 		}
@@ -646,14 +664,20 @@ func handle(req) (r) {
 			if fn.api_port <= 0 || !node_live(fn, now_ms()) {
 				return jerr("409 Conflict", "node "+from+", which holds "+vn+", must be Ready with its node API on to send it")
 			}
-			mkdir(sdir() + "/vmove")
-			write_file(sdir()+"/vmove/"+vn, from+" "+to)
+			werr := st_put("vmove/"+vn, from+" "+to)
+			if werr != "" {
+				return sl_fail(werr)
+			}
 			emit_event(sdir(), "Normal", "VolumeMoving", vn, "from "+from+" to "+to+"; its pods stop until it arrives")
 			return ok_json("{\"ok\":true,\"moving\":" + json_quote(vn) + ",\"from\":" + json_quote(from) + ",\"to\":" + json_quote(to) + "}")
 		}
 		if req.method == "DELETE" && valid_name(vn) {
-			if remove(sdir()+"/volumes/"+vn) != 0 {
+			if file_size(sdir()+"/volumes/"+vn) < 0 {
 				return jerr("404 Not Found", "no volume "+vn)
+			}
+			werr := st_del("volumes/" + vn)
+			if werr != "" {
+				return sl_fail(werr)
 			}
 			emit_event(sdir(), "Warning", "VolumeReleased", vn, "binding dropped; the data stays on the old node, the next placement starts empty")
 			return ok_json("{\"ok\":true,\"released\":" + json_quote(vn) + "}")
@@ -890,18 +914,17 @@ func handle(req) (r) {
 		for _, mvn := range n.moved {
 			mvs := split(trim(read_file(sdir()+"/vmove/"+mvn)), " ")
 			if valid_name(mvn) && len(mvs) == 2 && mvs[1] == n.name {
-				write_file(sdir()+"/volumes/"+mvn, n.name)
-				remove(sdir() + "/vmove/" + mvn)
-				mkdir(sdir() + "/vdelete")
-				write_file(sdir()+"/vdelete/"+mvn+"@"+mvs[0], str(now_ms()))
-				emit_event(sdir(), "Normal", "VolumeMoved", mvn, "now on "+n.name+"; the copy on "+mvs[0]+" is removed")
+				// one transaction; if no majority has it the node reports it again next beat
+				if st_tx([]LOp{op_put("volumes/"+mvn, n.name), op_del("vmove/" + mvn), op_put("vdelete/"+mvn+"@"+mvs[0], str(now_ms()))}) == "" {
+					emit_event(sdir(), "Normal", "VolumeMoved", mvn, "now on "+n.name+"; the copy on "+mvs[0]+" is removed")
+				}
 			}
 		}
 		// snapshot operations this node finished
 		for _, sd := range n.snapdone {
 			opf := split(sd, "!")[0]
 			if ha_name_ok(opf) && file_size(sdir()+"/vsnap/"+opf) >= 0 {
-				remove(sdir() + "/vsnap/" + opf)
+				st_del("vsnap/" + opf)
 				if contains(sd, "!") {
 					emit_event(sdir(), "Warning", "SnapshotFailed", opf, substr(sd, index(sd, "!")+1, len(sd)))
 				} else {
@@ -927,7 +950,7 @@ func handle(req) (r) {
 				}
 			}
 			if got {
-				remove(sdir() + "/vsnap/" + f)
+				st_del("vsnap/" + f)
 				emit_event(sdir(), "Normal", "SnapshotCopied", sn, "now also on "+n.name)
 				continue
 			}
@@ -957,7 +980,7 @@ func handle(req) (r) {
 				if still && trim(read_file(sdir()+"/volumes/"+dv)) != n.name {
 					dels = append(dels, dv)
 				} else if !still {
-					remove(sdir() + "/vdelete/" + f)
+					st_del("vdelete/" + f)
 				}
 			}
 		}
@@ -1598,7 +1621,7 @@ func ha_epoch() (r) {
 
 func ha_json() (r) {
 	if q_on() {
-		return "{\"role\":" + json_quote(ha_role()) + ",\"epoch\":" + str(ha_epoch()) + ",\"term\":" + str(ha_epoch()) + ",\"following\":" + json_quote(ha_follow()) + ",\"synced_at\":" + str(read_int(sdir()+"/synced_at")) + ",\"lease_ok\":" + str(ha_role() == "primary" && q_lease_ok()) + ",\"quorum\":" + q_json() + "}"
+		return "{\"role\":" + json_quote(ha_role()) + ",\"epoch\":" + str(ha_epoch()) + ",\"term\":" + str(ha_epoch()) + ",\"following\":" + json_quote(ha_follow()) + ",\"synced_at\":" + str(read_int(sdir()+"/synced_at")) + ",\"lease_ok\":" + str(ha_role() == "primary" && q_lease_ok()) + ",\"quorum\":" + q_json() + ",\"log\":" + sl_json() + "}"
 	}
 	return "{\"role\":" + json_quote(ha_role()) + ",\"epoch\":" + str(ha_epoch()) + ",\"following\":" + json_quote(ha_follow()) + ",\"synced_at\":" + str(read_int(sdir()+"/synced_at")) + "}"
 }
@@ -1613,7 +1636,7 @@ func ha_promote(why) {
 func ha_dirs() (r) {
 	r = []string{}
 	for _, d := range sort(list_dir(sdir())) {
-		if is_dir(sdir()+"/"+d) && !is_symlink(sdir()+"/"+d) && d != "nodes" && ha_name_ok(d) {
+		if is_dir(sdir()+"/"+d) && !is_symlink(sdir()+"/"+d) && d != "nodes" && d != "log" && !(sl_on() && sl_is_dir(d)) && ha_name_ok(d) {
 			r = append(r, d)
 		}
 	}
@@ -1757,16 +1780,19 @@ func snap_queue(vol, sop, req) (r) {
 			if !has_it {
 				return jerr("409 Conflict", "node "+to+" is not Ready or has no snapshot "+vol+"@"+snap+" (colony volume snapshot-copy first)")
 			}
-			durable_write(sdir()+"/volumes/"+vol, to)
-			mkdir(sdir() + "/vdelete")
-			write_file(sdir()+"/vdelete/"+vol+"@"+holder, str(now_ms()))
+			werr := st_tx([]LOp{op_put("volumes/"+vol, to), op_put("vdelete/"+vol+"@"+holder, str(now_ms()))})
+			if werr != "" {
+				return sl_fail(werr)
+			}
 			emit_event(sdir(), "Warning", "VolumeRebound", vol, "restoring "+snap+" on "+to+"; the copy on "+holder+" is removed when it reports")
 			holder = to
 		}
 	}
 	op := map_op(sop)
-	mkdir(sdir() + "/vsnap")
-	durable_write(sdir()+"/vsnap/"+op+"."+vol+"@"+snap, holder)
+	werr := st_put("vsnap/"+op+"."+vol+"@"+snap, holder)
+	if werr != "" {
+		return sl_fail(werr)
+	}
 	return ok_json("{\"ok\":true,\"queued\":" + json_quote(op) + ",\"volume\":" + json_quote(vol) + ",\"snapshot\":" + json_quote(snap) + ",\"node\":" + json_quote(holder) + "}")
 }
 
@@ -1822,7 +1848,9 @@ func snap_copy_queue(vol, snap, to) (r) {
 	if src == "" {
 		return jerr("404 Not Found", "no other node reports snapshot "+vol+"@"+snap)
 	}
-	mkdir(sdir() + "/vsnap")
-	durable_write(sdir()+"/vsnap/copy."+vol+"@"+snap, to)
+	werr := st_put("vsnap/copy."+vol+"@"+snap, to)
+	if werr != "" {
+		return sl_fail(werr)
+	}
 	return ok_json("{\"ok\":true,\"queued\":\"copy\",\"snapshot\":" + json_quote(vol+"@"+snap) + ",\"from\":" + json_quote(src) + ",\"to\":" + json_quote(to) + "}")
 }

@@ -403,8 +403,17 @@ colony ha                       # role, term, lease and warnings of each server
 - **Timeouts:** `--lease-ms` (default 2000) and `--election-ms MIN-MAX`
   (default 3000-5000, jittered). `colony ha` and the server warn when the lease
   is not shorter than the minimum election timeout.
-- **What this is not:** state is still copied asynchronously, so a failover can
-  lose the last ~500 ms of acknowledged writes. It prevents two primaries
+- **`--sync-writes` (step 2a):** volume placement (which node holds a volume,
+  moves, deletes, snapshot orders) goes through a replicated log and is
+  acknowledged only once a majority has it on disk, so a bound volume is never
+  lost on failover while a majority survives. Without a majority the write
+  gets a 503, which means "unknown" (retry: the entry may still be finished by
+  the next leader). A server refuses to start with it if a listed peer is an
+  older colony without `/v1/append`. `colony ha` shows the log (last, commit,
+  applied, ready). A new leader serves nothing until its first entry commits.
+- **What this is not:** everything else (pods, secrets, tokens, ...) is still
+  copied asynchronously, so a failover can lose the last ~500 ms of
+  acknowledged writes to it (step 2b, open). It prevents two primaries
   serving at once; it is **not etcd-level HA** (writes are not
   majority-acknowledged; see docs/ha-quorum.md, step 2, still open).
   `tests/quorum.sh`.
