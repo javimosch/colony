@@ -55,6 +55,9 @@ type Pod struct {
 	affinity []string
 	anti_affinity []string
 	topology string
+	spread_skew int
+	spread_key string
+	spread_hard bool
 	prefer []string
 	priority int
 	scratch []string
@@ -231,7 +234,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p) + oci_gen(p) + startup_gen(p) + cpu_gen(p) + "|e" + json(p.empties) + json(p.init) + json(p.init_images) + json(p.init_mounts) + json(p.empty_memory) + json(p.exec_probes) + delay_gen(p) + "|u" + str(p.run_as_user) + ":" + str(p.run_as_group) + ":" + str(p.fs_group))))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p) + oci_gen(p) + startup_gen(p) + cpu_gen(p) + "|e" + json(p.empties) + json(p.init) + json(p.init_images) + json(p.init_mounts) + json(p.empty_memory) + json(p.exec_probes) + delay_gen(p) + spread_gen(p) + "|u" + str(p.run_as_user) + ":" + str(p.run_as_group) + ":" + str(p.fs_group))))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -532,6 +535,9 @@ func check_pod(raw) (r) {
 	}
 	if len(p.ready) > 0 && p.kind == "job" {
 		return "ready is for services, not jobs"
+	}
+	if p.spread_skew < 0 || p.spread_skew > 0 && p.spread_key != "" && !valid_name(replace(replace(p.spread_key, ".", "-"), "/", "-")) {
+		return "spread_skew is the largest allowed difference in replicas between topology domains (>= 1); spread_key a node label key (empty: the node)"
 	}
 	if p.max_per_node < 0 {
 		return "max_per_node must be >= 0 (0 = no limit)"
@@ -2007,6 +2013,14 @@ func vm_empty_vols(p) (r) {
 }
 
 // some emptyDir lives on disk (not medium Memory)
+// only pods with a spread constraint change generation
+func spread_gen(p) (r) {
+	if p.spread_skew > 0 {
+		return "|s" + str(p.spread_skew) + p.spread_key + str(p.spread_hard)
+	}
+	return ""
+}
+
 // only pods with a liveness delay change generation (no rollout on upgrade)
 func delay_gen(p) (r) {
 	if p.probe_delay_ms > 0 {

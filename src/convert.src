@@ -534,6 +534,26 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 			cv_note(acc, what, "pod anti-affinity term "+ai+": only one term against its own replicas is kept")
 		}
 	}
+	// topologySpreadConstraints: the first one, for the pod's own replicas
+	for _, ti := range ykids(m, base, ps+".topologySpreadConstraints") {
+		tb := ps + ".topologySpreadConstraints." + ti
+		if ti != "0" {
+			cv_note(acc, what, "topologySpreadConstraints "+ti+" dropped: only the first is kept")
+			continue
+		}
+		skw := parse_int(yv(m, base, tb+".maxSkew"))
+		if skw <= 0 {
+			skw = 1
+		}
+		f = f + ",\"spread_skew\":" + str(skw)
+		stk := yv(m, base, tb+".topologyKey")
+		if stk != "" && stk != "kubernetes.io/hostname" {
+			f = f + ",\"spread_key\":" + json_quote(stk)
+		}
+		if yv(m, base, tb+".whenUnsatisfiable") != "ScheduleAnyway" {
+			f = f + ",\"spread_hard\":true"
+		}
+	}
 	if yk(m, base, ps+".affinity.podAffinity") == "map" {
 		cv_note(acc, what, "pod affinity dropped: set affinity (pod names) by hand")
 	}

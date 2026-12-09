@@ -205,6 +205,7 @@ func schedule() (r) {
 		}
 		need := mem_bytes(a.pod.mem)
 		best := ""
+		bdom := 0
 		bscore := -1
 		why := ""
 		for _, n := range live {
@@ -247,6 +248,11 @@ func schedule() (r) {
 				why = clash
 				continue
 			}
+			sok, sdom := spread_domain(a.pod, n, live, podon)
+			if !sok {
+				why = "topology spread: placing here would exceed maxSkew=" + str(a.pod.spread_skew) + " across " + a.pod.spread_key
+				continue
+			}
 			k := a.pod.name + "@" + n.name
 			if a.pod.max_per_node > 0 && podon[k] >= a.pod.max_per_node {
 				why = "every matching node already runs max_per_node=" + str(a.pod.max_per_node) + " instances"
@@ -270,9 +276,10 @@ func schedule() (r) {
 					}
 				}
 			}
-			if best == "" || sc > bscore || (sc == bscore && (podon[k] < podon[a.pod.name+"@"+best] || (podon[k] == podon[a.pod.name+"@"+best] && load[n.name] < load[best]))) {
+			if best == "" || sc > bscore || (sc == bscore && sdom < bdom) || (sc == bscore && sdom == bdom && (podon[k] < podon[a.pod.name+"@"+best] || (podon[k] == podon[a.pod.name+"@"+best] && load[n.name] < load[best]))) {
 				best = n.name
 				bscore = sc
+				bdom = sdom
 			}
 		}
 		if best == "" {
@@ -295,6 +302,39 @@ func schedule() (r) {
 		moves = moves + 1
 	}
 	return moves
+}
+
+// topologySpreadConstraints for a pod's own replicas: placing one on n must
+// leave its domain (the topology label's value; the node when no key) at most
+// spread_skew above the emptiest domain. Hard constraints refuse the node;
+// the domain's current count also breaks ties toward emptier domains. Nodes
+// without the label are outside the constraint.
+func spread_domain(p, n, live, podon) (ok, count) {
+	if p.spread_skew <= 0 {
+		return true, 0
+	}
+	sv := label_of(n, p.spread_key)
+	if sv == "" {
+		return true, 0
+	}
+	cnt := make(map[string]int)
+	for _, m := range live {
+		v := label_of(m, p.spread_key)
+		// like Kubernetes, only nodes the pod's selector allows form domains
+		if v != "" && selector_ok(p.node_selector, m.labels) {
+			cnt[v] = cnt[v] + podon[p.name+"@"+m.name]
+		}
+	}
+	lo := -1
+	for _, c := range cnt {
+		if lo < 0 || c < lo {
+			lo = c
+		}
+	}
+	if p.spread_hard && cnt[sv]+1-lo > p.spread_skew {
+		return false, cnt[sv]
+	}
+	return true, cnt[sv]
 }
 
 func scheduler_loop() {

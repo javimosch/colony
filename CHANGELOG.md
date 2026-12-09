@@ -41,8 +41,16 @@
   mid-initialisation once its exec probe really ran).
 - Kubernetes API: Role, RoleBinding, ClusterRole and ClusterRoleBinding
   (rbac.authorization.k8s.io/v1, cluster-wide ones included; names may have
-  dots and colons), stored and served, not enforced; a namespace-scoped
-  token gets 403 on the cluster-wide ones. Charts that ship RBAC install.
+  dots and colons), stored and served. **They are NOT enforced: colony
+  still authorises by its fixed token roles (view/edit), whatever a Role or
+  binding says. Do not rely on them to protect anything.** A
+  namespace-scoped token gets 403 on the cluster-wide ones. Charts that
+  ship RBAC install.
+- Scheduling: topologySpreadConstraints for a pod's own replicas
+  (maxSkew over a node label or the node; hard or soft; domains are the
+  nodes the pod's selector allows, tainted ones included as in Kubernetes).
+  DaemonSet tolerations were already honoured (docs corrected); an update
+  strategy (maxUnavailable, OnDelete) is still missing.
 - Fix: a stopped pod's VM disk copies (root.img, empty.img), exec relay
   port and start time are removed with the rest of its instance files.
 - Fix: the VM relay paired clients with guest connections opened long
