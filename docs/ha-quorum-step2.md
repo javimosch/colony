@@ -13,6 +13,15 @@ Status: the file-operation log was accepted in review. It is built behind
 (everything else). **2a is built** (`src/synclog.src`, `tests/synclog.sh`);
 2b is not.
 
+2a self-review (synclog.src): no `http_request` is used (every call is
+`http_to`/curl with `-m`; `sl_lock` spins at most ~6 s); an entry is `fsync`ed
+(`durable_write`) on the leader before it is sent and on a follower before the
+follower answers; `log_commit` and `log_applied` are `fsync`ed; the term is
+checked on `/v1/append` (older refused, higher adopted and persisted first) and
+re-checked before a commit (`stepped down`); the lease is renewed before any
+catch-up push; a snapshot install is not atomic, but a crash in it leaves
+`log_applied` below the snapshot, so the leader sends it again.
+
 2a findings worth keeping: (1) acks must count only if the follower reports
 `last >= entry index`; an `ok` for an empty batch once let a leader commit
 entries no follower held (found by the acknowledged-write test); (2) the new

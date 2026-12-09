@@ -111,6 +111,29 @@ func q_post2(tag, path, bodyfile, secs) (r) {
 	}
 }
 
+// q_post_start: as q_post2 but returns at once with the file prefix; each peer's
+// answer lands in <prefix>.<i> and <prefix>.<i>.done is written when its curl
+// has ended (answered or timed out). The caller polls: it need not wait for a
+// frozen peer once a majority has answered.
+func q_post_start(tag, path, bodyfile, secs) (r) {
+	ps := q_peers()
+	d := home() + "/haq"
+	mkdir(d)
+	hdr := d + "/hdr"
+	system("umask 077 && printf 'Authorization: Bearer %s\\n' " + shq(token()) + " > " + shq(hdr))
+	pre := d + "/" + tag + "-" + to_hex(rand_bytes(4))
+	c := "i=0; "
+	for _, u := range ps {
+		extra := ""
+		if bodyfile != "" {
+			extra = " --data-binary @" + shq(bodyfile)
+		}
+		c = c + "(curl -s -m " + secs + " -X POST -H @" + shq(hdr) + extra + " " + shq(u+path) + " > " + shq(pre+".") + "$i 2>/dev/null; : > " + shq(pre+".") + "$i.done) & i=$((i+1)); "
+	}
+	system("(" + c + ") >/dev/null 2>&1 &")
+	return pre
+}
+
 func q_set_standby(term, why) {
 	if term > ha_epoch() {
 		q_persist("epoch", str(term))
@@ -133,19 +156,15 @@ func q_lead_round() {
 	bodies := q_post("beat", "/v1/beat?term="+str(t)+"&leader="+url_encode(q_self())+lp)
 	acks := 1
 	ps := q_peers()
+	behind := []int{}
 	for k, b := range bodies {
 		if json_valid(b) {
 			bt := parse_int(q_js(b, ".term"))
 			if contains(b, "\"ok\":true") {
 				acks = acks + 1
-				// a follower that missed entries (it was down, or a write was
-				// not sent to it) is caught up here, not only on the next write
-				if sl_on() {
-					fl := parse_int(q_js(b, ".last"))
-					ml := sl_last()
-					if fl < ml {
-						sl_push(ps[k], fl, ml, read_int(sdir()+"/log_commit"))
-					}
+				if sl_on() && parse_int(q_js(b, ".last")) < sl_last() {
+					behind = append(behind, k)
+					behind = append(behind, parse_int(q_js(b, ".last")))
 				}
 			} else if bt > t {
 				q_set_standby(bt, "a peer is at term "+str(bt))
@@ -153,8 +172,17 @@ func q_lead_round() {
 			}
 		}
 	}
+	// the lease first: catching a follower up (a snapshot can take seconds) must
+	// not delay its renewal
 	if acks >= q_need() {
 		write_file(sdir()+"/lease_at", str(start))
+	}
+	// a follower that missed entries (it was down, or a write was not sent to
+	// it) is caught up here, not only on the next write
+	n := 0
+	for n+1 < len(behind) {
+		sl_push(ps[behind[n]], behind[n+1], sl_last(), read_int(sdir()+"/log_commit"))
+		n = n + 2
 	}
 }
 
@@ -189,7 +217,35 @@ func q_beat(req) (r) {
 // a candidate asks for a vote: only for a higher term, once per term, while no
 // live leader is heard (a flapping node cannot force elections), and only if
 // its copy of the state is at least as fresh as ours, as (term, stamp)
+// Votes and the term/vote state they read and write are one critical section:
+// two candidates asking at once for the same term must not both be granted
+// (each request runs in its own goroutine; the check "not voted this term" and
+// the persist of the vote are otherwise a race that can elect two primaries)
+func q_lock() (r) {
+	d := sdir() + "/vote.lock"
+	i := 0
+	for i < 400 {
+		if system("mkdir "+shq(d)+" 2>/dev/null") == 0 {
+			return true
+		}
+		sleep(5)
+		i = i + 1
+	}
+	system("rmdir " + shq(d) + " 2>/dev/null")
+	return system("mkdir "+shq(d)+" 2>/dev/null") == 0
+}
+
+func q_unlock() {
+	system("rmdir " + shq(sdir()+"/vote.lock") + " 2>/dev/null")
+}
+
 func q_vote(req) (r) {
+	q_lock()
+	r = q_vote2(req)
+	q_unlock()
+}
+
+func q_vote2(req) (r) {
 	t := parse_int(query(req, "term"))
 	st := parse_int(query(req, "st"))
 	ss := parse_int(query(req, "ss"))
@@ -236,9 +292,11 @@ func q_vote(req) (r) {
 
 // the election: persist the new term and our own vote first, then ask
 func q_elect() {
+	q_lock()
 	t := ha_epoch() + 1
 	q_persist("epoch", str(t))
 	q_persist("voted", str(t)+" "+q_self())
+	q_unlock()
 	bodies := q_post("vote", "/v1/vote?term="+str(t)+"&cand="+url_encode(q_self())+"&st="+str(read_int(sdir()+"/snap_term"))+"&ss="+str(read_int(sdir()+"/snap_stamp"))+"&lt="+str(sl_last_term())+"&li="+str(sl_last()))
 	votes := 1
 	for _, b := range bodies {
@@ -254,6 +312,34 @@ func q_elect() {
 		// the no-op: commits older-term entries and gives the true commit index
 		sl_ensure_ready()
 	}
+}
+
+// a random number in [0, n) from the system's random bytes
+func q_rand(n) (r) {
+	h := to_hex(rand_bytes(3))
+	v := 0
+	for _, ch := range split(h, "") {
+		d := index("0123456789abcdef", ch)
+		v = v*16 + d
+	}
+	if n <= 0 {
+		return 0
+	}
+	return v % n
+}
+
+// the election delay: drawn at random once per period of silence (the period
+// starts at base), not recomputed every tick, and not derived from the process
+// id or the clock: two standbys that time out together must not keep colliding
+func q_wait(base, span) (r) {
+	f := sdir() + "/elec_wait"
+	parts := split(trim(read_file(f))+" 0", " ")
+	if parse_int(parts[0]) == base && parse_int(parts[1]) > 0 {
+		return parse_int(parts[1])
+	}
+	w := q_emin() + q_rand(span)
+	write_file(f, str(base)+" "+str(w))
+	return w
 }
 
 // a standby: copy the leader's state while it is heard; elect after a random
@@ -287,7 +373,7 @@ func q_follow_tick(tried) (r) {
 	// silence began and this process, not from the clock on every tick):
 	// recomputing it each tick made every standby fire right after the minimum
 	// timeout, together, and split the vote again and again
-	wait := q_emin() + (base+my_pid()*7919)%span
+	wait := q_wait(base, span)
 	if now_ms()-base >= wait {
 		q_elect()
 		return now_ms()

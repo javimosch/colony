@@ -382,7 +382,13 @@ colony promote http://ctl2:7470 # take over by hand
   - `colony promote` on a standby while its primary still runs makes the
     nodes fence that primary.
 
-### Majority election (three servers)
+### Majority election (three servers) — experimental
+
+Experimental: tested with local servers and injected faults only. What it does
+and does not guarantee is listed in the CHANGELOG (Unreleased); in short: one
+primary per term, no stale primary serving, and with `--sync-writes` durable
+volume placement; everything else is still async (the last ~500 ms may be lost)
+and this is not etcd-level HA.
 
 ```sh
 # on each of ctl1..ctl3 (own URL in --advertise, the other two in --peers):

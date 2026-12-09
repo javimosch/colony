@@ -57,6 +57,18 @@ case $L2 in $PA) kill $PID_A ;; $PB) kill $PID_B ;; *) kill $PID_C ;; esac
 start X $PX $(U $DEAD1) $(U $DEAD2)
 sleep 4.5
 [ "$(role $PX)" != primary ] && ok "a server that reaches nobody never promotes (4.5 s, twice the election timeout)" || ko "isolated server promoted: $(ha $PX)"
+# two candidates asking one voter for the same term at once: exactly one is granted
+# (X hears no leader; 12 terms, each with two simultaneous requests)
+dbl=0; tm=100
+while [ $tm -lt 112 ]; do
+  curl -s -m 3 -X POST -H "Authorization: Bearer $COLONY_TOKEN" "$(U $PX)/v1/vote?term=$tm&cand=c1&st=0&ss=0&lt=0&li=0" > $T/v1.out & V1=$!
+  curl -s -m 3 -X POST -H "Authorization: Bearer $COLONY_TOKEN" "$(U $PX)/v1/vote?term=$tm&cand=c2&st=0&ss=0&lt=0&li=0" > $T/v2.out & V2=$!
+  wait $V1 $V2
+  g=$(cat $T/v1.out $T/v2.out | grep -o '"granted":true' | wc -l)
+  [ "$g" -le 1 ] || dbl=$((dbl+1))
+  tm=$((tm+1))
+done
+[ $dbl -eq 0 ] && ok "a voter never grants one term twice (12 simultaneous pairs)" || ko "double vote in $dbl of 12 terms"
 code=$(put $L3 4)
 [ "$code" = 200 ] && [ "$(role $L3)" = primary ] && [ "$(f $L3 'd["lease_ok"]')" = True ] && ok "the leader with a majority (itself + one standby) keeps serving" || ko "leader side: put=$code $(ha $L3 | head -c 300)"
 # a lease not shorter than the minimum election timeout is warned about (colony ha shows it)

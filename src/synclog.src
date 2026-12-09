@@ -29,6 +29,9 @@ type LEnt struct {
 
 type LBatch struct {
 	ents []LEnt
+	snap_i int
+	snap_t int
+	files []LOp
 }
 
 func sl_on() (r) {
@@ -61,29 +64,112 @@ func sl_name(i) (r) {
 	return s
 }
 
+// compaction: entries up to log_base are gone (their effect is in the state
+// files); log_base_t is the term of the entry at log_base
+func sl_base() (r) {
+	return read_int(sdir() + "/log_base")
+}
+
 func sl_get(i) (r) {
 	if i <= 0 {
 		return LEnt{t: 0, i: 0, ops: []LOp{}}
 	}
 	b := read_file(sl_logdir() + "/" + sl_name(i))
 	if !json_valid(b) {
+		if i == sl_base() {
+			return LEnt{t: read_int(sdir() + "/log_base_t"), i: i, ops: []LOp{}}
+		}
 		return LEnt{t: 0, i: 0, ops: []LOp{}}
 	}
 	return parse(b, LEnt{})
 }
 
-// highest index in the log
+// highest index in the log: an unreadable (torn) entry does not count
 func sl_last() (r) {
-	m := 0
+	m := sl_base()
 	for _, f := range list_dir(sl_logdir()) {
 		if len(f) == 10 {
 			n := parse_int(f)
-			if n > m {
+			if n > m && sl_get(n).i == n {
 				m = n
 			}
 		}
 	}
 	return m
+}
+
+// at start: drop temp files and entries that do not parse (a write cut by a
+// crash); a valid entry after a missing one would be a gap, so cut there too
+func sl_recover() {
+	if file_size(sl_logdir()) < 0 && !is_dir(sl_logdir()) {
+		return
+	}
+	for _, f := range list_dir(sl_logdir()) {
+		if len(f) != 10 {
+			remove(sl_logdir() + "/" + f)
+		}
+	}
+	i := sl_base() + 1
+	for file_size(sl_logdir()+"/"+sl_name(i)) >= 0 && sl_get(i).i == i {
+		i = i + 1
+	}
+	sl_truncate_from(i)
+}
+
+func sl_keep() (r) {
+	k := read_int(sdir() + "/log_keep")
+	if k <= 0 {
+		return 100
+	}
+	return k
+}
+
+// leave the last sl_keep applied entries; older ones are in the state files
+func sl_compact() {
+	a := read_int(sdir() + "/log_applied")
+	b := sl_base()
+	if a-b <= 2*sl_keep() {
+		return
+	}
+	nb := a - sl_keep()
+	nt := sl_get(nb).t
+	q_persist("log_base_t", str(nt))
+	q_persist("log_base", str(nb))
+	for _, f := range list_dir(sl_logdir()) {
+		if len(f) == 10 && parse_int(f) < nb {
+			remove(sl_logdir() + "/" + f)
+		}
+	}
+}
+
+// the guarded state as puts: what a follower behind the log's start installs
+func sl_snapshot_files() (r) {
+	r = []LOp{}
+	for _, d := range sl_dirs() {
+		for _, f := range list_dir(sdir() + "/" + d) {
+			p := sdir() + "/" + d + "/" + f
+			if ha_name_ok(f) && !is_dir(p) {
+				r = append(r, op_put(d+"/"+f, read_file(p)))
+			}
+		}
+	}
+}
+
+// install a leader's snapshot: the guarded state and the log restart at snap_i
+func sl_install(b) {
+	for _, d := range sl_dirs() {
+		for _, f := range list_dir(sdir() + "/" + d) {
+			remove(sdir() + "/" + d + "/" + f)
+		}
+	}
+	for _, f := range list_dir(sl_logdir()) {
+		remove(sl_logdir() + "/" + f)
+	}
+	sl_apply_ops(b.files)
+	q_persist("log_base_t", str(b.snap_t))
+	q_persist("log_base", str(b.snap_i))
+	q_persist("log_commit", str(b.snap_i))
+	q_persist("log_applied", str(b.snap_i))
 }
 
 func sl_put(e) {
@@ -127,6 +213,11 @@ func sl_apply_ops(ops) {
 }
 
 func sl_apply_upto(c) {
+	sl_apply_upto2(c)
+	sl_compact()
+}
+
+func sl_apply_upto2(c) {
 	a := read_int(sdir() + "/log_applied")
 	for a < c {
 		e := sl_get(a + 1)
@@ -170,6 +261,13 @@ func sl_hdrs() (r) {
 // send entries prev+1.. to one peer (catching it up); true when it has them
 func sl_push(url, prev, upto, commit) (r) {
 	ents := []LEnt{}
+	snap := LBatch{ents: []LEnt{}, snap_i: 0, snap_t: 0, files: []LOp{}}
+	if prev < sl_base() {
+		// the follower is behind the start of our log: send the state, then the entries
+		si := read_int(sdir() + "/log_applied")
+		snap = LBatch{ents: []LEnt{}, snap_i: si, snap_t: sl_get(si).t, files: sl_snapshot_files()}
+		prev = si
+	}
 	i := prev + 1
 	for i <= upto {
 		ents = append(ents, sl_get(i))
@@ -177,46 +275,69 @@ func sl_push(url, prev, upto, commit) (r) {
 	}
 	pe := sl_get(prev)
 	path := "/v1/append?term=" + str(ha_epoch()) + "&leader=" + url_encode(q_self()) + "&prev=" + str(prev) + "&prevt=" + str(pe.t) + "&commit=" + str(commit)
-	st, b, err := http_to("slp", "POST", url+path, sl_hdrs(), json(LBatch{ents: ents}), 3)
+	snap.ents = ents
+	st, b, err := http_to("slp", "POST", url+path, sl_hdrs(), json(snap), 5)
 	if err != "" || st != 200 {
 		return false
 	}
 	return contains(b, "\"ok\":true") && parse_int(q_js(b, ".last")) >= upto
 }
 
-// replicate entry e to the peers in parallel; catch up those that miss
-// earlier entries; true when a majority (ourselves included) has it
+// replicate entry e to the peers in parallel; true as soon as a majority
+// (ourselves included) holds it. A frozen peer costs nothing: we do not wait
+// for its curl once enough others have answered. A peer that is behind (or
+// holds a conflicting suffix) is caught up from what it answered.
 func sl_replicate(e) (r) {
 	commit := read_int(sdir() + "/log_commit")
 	pe := sl_get(e.i - 1)
 	d := home() + "/haq"
 	mkdir(d)
-	// not named app.*: q_post2 clears "<tag>.*" before it sends
-	bf := d + "/appbody"
+	// scratch of earlier rounds (and of stragglers that have finished by now)
+	system("find " + shq(d) + " -type f \\( -name 'app-*' -o -name 'appbody-*' \\) -mmin +1 -delete 2>/dev/null")
+	// body file unique to this entry (stragglers of an earlier round may still read theirs)
+	bf := d + "/appbody-" + str(e.i)
 	system("umask 077 && : > " + shq(bf))
-	write_file(bf, json(LBatch{ents: []LEnt{e}}))
+	write_file(bf, json(LBatch{ents: []LEnt{e}, snap_i: 0, snap_t: 0, files: []LOp{}}))
 	path := "/v1/append?term=" + str(e.t) + "&leader=" + url_encode(q_self()) + "&prev=" + str(e.i-1) + "&prevt=" + str(pe.t) + "&commit=" + str(commit)
-	bodies := q_post2("app", path, bf, "1")
-	acks := 1
+	pre := q_post_start("app", path, bf, "1")
 	ps := q_peers()
-	for k, b := range bodies {
-		if !json_valid(b) {
-			continue
-		}
-		// an ack counts only if the follower says it holds this entry: an ok that
-		// did not append (an empty body, a gap) must never be taken for a copy
-		if contains(b, "\"ok\":true") && parse_int(q_js(b, ".last")) >= e.i {
-			acks = acks + 1
-		} else if parse_int(q_js(b, ".term")) > e.t {
-			q_set_standby(parse_int(q_js(b, ".term")), "a peer is at a higher term")
-			return false
-		} else {
-			// it is behind (or holds a conflicting suffix): resend from its last
-			last := parse_int(q_js(b, ".last"))
-			if last < e.i && sl_push(ps[k], last, e.i, commit) {
+	acks := 1
+	seen := make(map[int]int)
+	t0 := now_ms()
+	for now_ms()-t0 < 1300 {
+		pending := 0
+		for k, _ := range ps {
+			if has(seen, k) {
+				continue
+			}
+			if file_size(pre+"."+str(k)+".done") < 0 {
+				pending = pending + 1
+				continue
+			}
+			seen[k] = 1
+			b := read_file(pre + "." + str(k))
+			if !json_valid(b) {
+				continue
+			}
+			if contains(b, "\"ok\":true") && parse_int(q_js(b, ".last")) >= e.i {
 				acks = acks + 1
+			} else if parse_int(q_js(b, ".term")) > e.t {
+				q_set_standby(parse_int(q_js(b, ".term")), "a peer is at a higher term")
+				return false
+			} else {
+				last := parse_int(q_js(b, ".last"))
+				if last < e.i && sl_push(ps[k], last, e.i, commit) {
+					acks = acks + 1
+				}
 			}
 		}
+		if acks >= q_need() {
+			return true
+		}
+		if pending == 0 {
+			return false
+		}
+		sleep(10)
 	}
 	return acks >= q_need()
 }
@@ -225,7 +346,36 @@ func sl_replicate(e) (r) {
 // "no majority" does NOT mean the write did not happen: the entry may be on a
 // minority and a later leader may finish it, so callers answer 503 (unknown).
 func st_tx(ops) (r) {
+	return st_tx_cas([]LOp{}, ops)
+}
+
+// the preconditions: {k:"eq", p:path, c:content}, content "" meaning "absent".
+// They are checked under the log lock against the applied state, which on a
+// ready leader is exactly its committed state, and the term is re-checked
+// before the commit: a decision is made and committed in one leader term, on
+// the state it read. "conflict" means the state moved: re-read and decide again.
+func sl_pre_ok(pre) (r) {
+	for _, q := range pre {
+		cur := ""
+		if file_size(sdir()+"/"+q.p) >= 0 {
+			cur = trim(read_file(sdir() + "/" + q.p))
+		}
+		if cur != q.c {
+			return false
+		}
+	}
+	return true
+}
+
+func op_eq(p, c) (r) {
+	return LOp{k: "eq", p: p, c: c}
+}
+
+func st_tx_cas(pre, ops) (r) {
 	if !sl_on() {
+		if !sl_pre_ok(pre) {
+			return "conflict"
+		}
 		sl_apply_ops(ops)
 		return ""
 	}
@@ -235,13 +385,22 @@ func st_tx(ops) (r) {
 	if !sl_lock() {
 		return "log busy"
 	}
+	if !sl_ready() && len(ops) > 0 {
+		// the state is only as fresh as the commit index until the no-op commits
+		sl_unlock()
+		return "not ready"
+	}
+	if !sl_pre_ok(pre) {
+		sl_unlock()
+		return "conflict"
+	}
 	e := LEnt{t: ha_epoch(), i: sl_last() + 1, ops: ops}
 	sl_put(e)
 	if !sl_replicate(e) {
 		sl_unlock()
 		return "no majority"
 	}
-	if ha_role() != "primary" {
+	if ha_role() != "primary" || ha_epoch() != e.t {
 		sl_unlock()
 		return "stepped down"
 	}
@@ -293,6 +452,13 @@ func sl_append(req) (r) {
 	}
 	prev := parse_int(query(req, "prev"))
 	prevt := parse_int(query(req, "prevt"))
+	b := LBatch{ents: []LEnt{}, snap_i: 0, snap_t: 0, files: []LOp{}}
+	if json_valid(req.body) {
+		b = parse(req.body, LBatch{})
+	}
+	if b.snap_i > 0 && b.snap_i > read_int(sdir()+"/log_applied") {
+		sl_install(b)
+	}
 	if prev > 0 {
 		pe := sl_get(prev)
 		if pe.i != prev {
@@ -306,10 +472,6 @@ func sl_append(req) (r) {
 			sl_unlock()
 			return ok_json("{\"ok\":false,\"term\":" + str(t) + ",\"last\":" + str(prev-1) + "}")
 		}
-	}
-	b := LBatch{ents: []LEnt{}}
-	if json_valid(req.body) {
-		b = parse(req.body, LBatch{})
 	}
 	for _, e := range b.ents {
 		x := sl_get(e.i)
@@ -380,5 +542,8 @@ func sl_json() (r) {
 // the answer when a guarded write is not confirmed: 503 means "unknown", not
 // "failed" (the entry may sit on a minority and a later leader may finish it)
 func sl_fail(why) (r) {
+	if why == "conflict" {
+		return jerr("409 Conflict", "the volume changed while this was decided: look again and retry")
+	}
 	return jerr("503 Service Unavailable", "write not confirmed ("+why+"): it may or may not have taken effect; retry")
 }

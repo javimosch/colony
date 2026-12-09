@@ -2,6 +2,58 @@
 
 ## Unreleased
 
+### Majority election and `--sync-writes`: experimental
+
+New in this release and **experimental**: it has been tested on one machine
+with local servers and injected faults (kill -9, SIGSTOP), not on a real
+network; those tests found several real bugs while it was being built (see
+below). Do not rely on it for data you cannot afford to lose.
+
+What it guarantees, while a majority of the servers is up and reachable by each
+other:
+
+- **One primary per term.** A server that cannot reach a majority never
+  promotes. Votes are persisted before they are answered and a voter never
+  grants one term twice.
+- **A stale primary does not serve.** The lease is checked on every request, so
+  a primary that was frozen past its lease refuses its first request when it
+  resumes, and steps down when it hears the newer term.
+- **With `--sync-writes`, volume placement is durable.** A write to a volume
+  binding, a move, a delete or a snapshot order that was acknowledged (HTTP 200)
+  is on a majority's disks and is on the new primary after a failover. Two
+  concurrent decisions about one volume cannot both win (compare-and-set under
+  the log lock, in one term). A new primary serves nothing until its first entry
+  commits.
+- **503 on a guarded write means "unknown"**, not "failed": the entry may still
+  be finished by the next leader. Retry; the operations are idempotent.
+
+What it does NOT guarantee:
+
+- **Everything else is still copied asynchronously**: pods, configs, secrets,
+  tokens, quotas, namespaces, Kubernetes objects. A failover can lose the last
+  ~500 ms of acknowledged writes to them. This is not etcd-level HA.
+- **The group is static**: `--peers` is fixed at start, there is no membership
+  change, and 2 servers tolerate no failure (the server warns about an even
+  count).
+- **It assumes the clocks run forward.** Leases and election timeouts use the
+  local clock; a clock that jumps can lengthen or shorten a lease.
+- **Running containers are not protected by it**: nodes keep running their
+  instances through a failover and report them to the new primary.
+- **Timing under load.** The tests use short timeouts (a 1.2 s lease). With the
+  defaults (2 s lease, 3-5 s election) they are less sensitive, but a machine so
+  loaded that a heartbeat takes more than a second can cause needless elections.
+
+Found by the tests while building it (each is fixed, each has a test):
+a standby's state pull had no timeout, so a frozen leader stopped the standby's
+election (`http_request` has none; every peer and node call is now bounded); a
+voter could grant one term twice when two candidates asked at once (the vote is
+now one critical section); an acknowledgement could be counted for an entry
+nobody stored (acks now count only if the follower reports it holds the entry);
+election delays that collided round after round (now drawn at random once per
+silence); and a write waited for the slowest follower (it now commits on the
+first majority, so a frozen follower costs nothing).
+
+
 - HA by majority election (`colony serve --peers ... --advertise ...`, step 1
   of docs/ha-quorum.md): terms and persisted votes, a primary lease checked on
   every request (a frozen primary refuses its first request after resuming),

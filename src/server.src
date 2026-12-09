@@ -290,7 +290,8 @@ func schedule() (r) {
 		bound := true
 		for _, vn := range vol_names(a.pod, a.inst) {
 			if trim(read_file(sdir()+"/volumes/"+vn)) == "" {
-				if st_put("volumes/"+vn, best) != "" {
+				// decide and commit on the same state: bind only if still unbound
+				if st_tx_cas([]LOp{op_eq("volumes/"+vn, "")}, []LOp{op_put("volumes/"+vn, best)}) != "" {
 					bound = false
 				} else {
 					emit_event(sdir(), "Normal", "VolumeBound", vn, "volume lives on "+best+" from now on")
@@ -634,7 +635,7 @@ func handle(req) (r) {
 			if len(us) > 0 {
 				return jerr("409 Conflict", "volume "+vn+" is used by "+join(us, ", ")+": delete or change those pods first")
 			}
-			werr := st_tx([]LOp{op_put("vdelete/"+vn+"@"+holder, str(now_ms())), op_del("volumes/" + vn)})
+			werr := st_tx_cas([]LOp{op_eq("volumes/"+vn, holder)}, []LOp{op_put("vdelete/"+vn+"@"+holder, str(now_ms())), op_del("volumes/" + vn)})
 			if werr != "" {
 				return sl_fail(werr)
 			}
@@ -664,7 +665,7 @@ func handle(req) (r) {
 			if fn.api_port <= 0 || !node_live(fn, now_ms()) {
 				return jerr("409 Conflict", "node "+from+", which holds "+vn+", must be Ready with its node API on to send it")
 			}
-			werr := st_put("vmove/"+vn, from+" "+to)
+			werr := st_tx_cas([]LOp{op_eq("volumes/"+vn, from), op_eq("vmove/"+vn, "")}, []LOp{op_put("vmove/"+vn, from+" "+to)})
 			if werr != "" {
 				return sl_fail(werr)
 			}
@@ -675,7 +676,7 @@ func handle(req) (r) {
 			if file_size(sdir()+"/volumes/"+vn) < 0 {
 				return jerr("404 Not Found", "no volume "+vn)
 			}
-			werr := st_del("volumes/" + vn)
+			werr := st_tx_cas([]LOp{op_eq("volumes/"+vn, trim(read_file(sdir()+"/volumes/"+vn)))}, []LOp{op_del("volumes/" + vn)})
 			if werr != "" {
 				return sl_fail(werr)
 			}
@@ -915,7 +916,7 @@ func handle(req) (r) {
 			mvs := split(trim(read_file(sdir()+"/vmove/"+mvn)), " ")
 			if valid_name(mvn) && len(mvs) == 2 && mvs[1] == n.name {
 				// one transaction; if no majority has it the node reports it again next beat
-				if st_tx([]LOp{op_put("volumes/"+mvn, n.name), op_del("vmove/" + mvn), op_put("vdelete/"+mvn+"@"+mvs[0], str(now_ms()))}) == "" {
+				if st_tx_cas([]LOp{op_eq("vmove/"+mvn, mvs[0]+" "+mvs[1])}, []LOp{op_put("volumes/"+mvn, n.name), op_del("vmove/" + mvn), op_put("vdelete/"+mvn+"@"+mvs[0], str(now_ms()))}) == "" {
 					emit_event(sdir(), "Normal", "VolumeMoved", mvn, "now on "+n.name+"; the copy on "+mvs[0]+" is removed")
 				}
 			}
@@ -1780,7 +1781,7 @@ func snap_queue(vol, sop, req) (r) {
 			if !has_it {
 				return jerr("409 Conflict", "node "+to+" is not Ready or has no snapshot "+vol+"@"+snap+" (colony volume snapshot-copy first)")
 			}
-			werr := st_tx([]LOp{op_put("volumes/"+vol, to), op_put("vdelete/"+vol+"@"+holder, str(now_ms()))})
+			werr := st_tx_cas([]LOp{op_eq("volumes/"+vol, holder)}, []LOp{op_put("volumes/"+vol, to), op_put("vdelete/"+vol+"@"+holder, str(now_ms()))})
 			if werr != "" {
 				return sl_fail(werr)
 			}

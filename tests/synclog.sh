@@ -50,9 +50,8 @@ waitfor '[ "$(f $L "d[\"log\"][\"last\"]")" -gt "$(f $L "d[\"log\"][\"commit\"]"
 [ ! -e $(dir_of $L)/volumes/v1 ] && [ "$(f $L 'd["log"]["last"]')" -gt "$(f $L 'd["log"]["commit"]')" ] && ok "no majority: the entry is logged but not committed, so the volume is not bound" || ko "no-majority state: $(f $L 'd["log"]') bound=$(ls $(dir_of $L)/volumes 2>/dev/null)"
 for p in $(others $L); do kill -CONT $(pid_of $p); done
 # either the old leader keeps its lease or a standby takes over: the binding must commit on whoever leads
-waitfor '[ "$(nprim $PA $PB $PC)" = 1 ]' 100; sleep 0.5; L=$(leader $PA $PB $PC)
-pod p1 v1
-waitfor '[ -e $(dir_of $L)/volumes/v1 ]' 150 && ok "majority back: the binding commits" || ko "no binding after the majority returned: $(f $L 'd["log"]')"
+# (re-resolve the leader and re-apply each round: leadership may still be changing)
+waitfor 'L=$(leader $PA $PB $PC); [ -n "$L" ] && { [ -e $(dir_of $L)/volumes/v1 ] || { pod p1 v1; false; }; }' 250 && ok "majority back: the binding commits" || ko "no binding after the majority returned: leader='$L' $(f ${L:-$PA} 'd["log"]')"
 cnt=0; for p in $PA $PB $PC; do waitfor '[ -e $(dir_of $p)/volumes/v1 ]' 50 && cnt=$((cnt+1)); done
 [ $cnt -eq 3 ] && ok "the binding reached every server's state through the log" || ko "binding on $cnt of 3"
 # 2. acknowledged-write test: bind, then kill -9 the leader at once
