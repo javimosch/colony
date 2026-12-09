@@ -417,6 +417,66 @@ func oci_init() (r) {
 		"echo \"COLONY-EXIT $rc\"\nreboot -f\n"
 }
 
+// an initContainer with its own image: chrooted into that image's root
+// (unpacked at oci_img_root), with /proc, /dev, /sys, colony's busybox, the
+// guest's hosts file, its emptyDirs and the app's disks bound in, the
+// image's env and workdir; unmounted afterwards
+func oci_init_other(p, im, mounts, ic) (r) {
+	d := oci_img_root(im)
+	cfg := parse(read_file(oci_dir(im)+"/config"), OciCfg{})
+	s := "mkdir -p " + d + "/proc " + d + "/dev " + d + "/sys " + d + "/tmp " + d + "/.colony/bin " + d + "/etc && mount -t proc proc " + d + "/proc && mount --rbind /dev " + d + "/dev && mount --rbind /sys " + d + "/sys && mount -t tmpfs tmp " + d + "/tmp && mount --bind /.colony/bin " + d + "/.colony/bin && cp /etc/hosts " + d + "/etc/hosts && "
+	un := " " + d + "/proc " + d + "/dev " + d + "/sys " + d + "/tmp " + d + "/.colony/bin"
+	bases := []string{}
+	for _, v := range p.volumes {
+		if !contains_str(bases, vol_base(v)) {
+			bases = append(bases, vol_base(v))
+		}
+	}
+	for _, mt := range split(mounts, " ") {
+		if len(mt) < 3 || index(mt, ">") < 0 {
+			continue
+		}
+		src := split(substr(mt, 2, len(mt)), ">")[0]
+		t := d + split(mt, ">")[1]
+		hs := ""
+		if has_prefix(mt, "e:") {
+			hs = "/.colony/empty/" + src
+		} else {
+			k := 0
+			for bi, b := range bases {
+				if b == split(src, "/")[0] {
+					k = bi
+				}
+			}
+			hs = "/.colony/disk" + str(k) + substr(src, len(split(src, "/")[0]), len(src))
+		}
+		s = s + "mkdir -p " + shq(hs) + " " + shq(t) + " && mount --bind " + shq(hs) + " " + shq(t) + " && "
+		un = " " + shq(t) + un
+	}
+	env := ""
+	for _, e := range cfg.env {
+		if valid_env_name(env_key(e)) {
+			env = env + "export " + env_key(e) + "=" + shq(env_val(e)) + "; "
+		}
+	}
+	if cfg.workdir != "" {
+		env = env + "cd " + shq(cfg.workdir) + " 2>/dev/null; "
+	}
+	run := "chroot " + d + " /.colony/bin/sh -c " + shq(env+ic)
+	if p.run_as_user > 0 {
+		g := p.run_as_group
+		if g <= 0 {
+			g = p.run_as_user
+		}
+		s = s + "echo " + shq("colony-run:x:"+str(p.run_as_user)+":"+str(g)+"::/:/bin/sh") + " >> " + d + "/etc/passwd && echo " + shq("colony-run:x:"+str(g)+":") + " >> " + d + "/etc/group && "
+		if p.fs_group > 0 {
+			s = s + "echo " + shq("colony-fs:x:"+str(p.fs_group)+":colony-run") + " >> " + d + "/etc/group && "
+		}
+		run = "chroot " + d + " /.colony/bin/su -p -s /.colony/bin/sh colony-run -c " + shq(env+ic)
+	}
+	return "{ " + s + run + "; irc=$?; for u in" + un + "; do umount -l \"$u\" 2>/dev/null; done; [ $irc -eq 0 ]; }"
+}
+
 // a guest shell command, run as the pod's runAsUser when it has one
 func oci_as_user(p, cmd) (r) {
 	if p.run_as_user > 0 {
@@ -427,24 +487,79 @@ func oci_as_user(p, cmd) (r) {
 
 // "" when the image is ready; otherwise the reason, and a pull is started
 func oci_ready(p) (r) {
-	d := oci_dir(p.oci)
-	if len(vm_disk_names(p, "")) > 1 && !spore_multi_disk() {
-		return "this node's spore takes one disk: update spore for " + str(len(vm_disk_names(p, ""))) + " volumes"
+	if vm_disk_count(p) > 1 && !spore_multi_disk() {
+		return "this node's spore takes one disk: update spore for " + str(vm_disk_count(p)) + " disks"
 	}
+	why := oci_ready_ref(p.oci)
+	if why != "" {
+		return why
+	}
+	// initContainers with their own image: pulled too, then unpacked under
+	// /.colony/img/<hash> in the guest (oci_reloc)
+	for _, im := range p.init_images {
+		if im != "" {
+			why = oci_ready_ref(im)
+			if why != "" {
+				return "initContainer image: " + why
+			}
+			why = oci_reloc(im)
+			if why != "" {
+				return why
+			}
+		}
+	}
+	return ""
+}
+
+// the reloc archives of a pod's initContainer images, for cat
+func oci_reloc_list(p) (r) {
+	r = ""
+	seen := []string{}
+	for _, im := range p.init_images {
+		if im != "" && !contains_str(seen, im) {
+			seen = append(seen, im)
+			r = r + " " + shq(oci_dir(im)+"/reloc.gz")
+		}
+	}
+}
+
+// the guest path of an initContainer image's root
+func oci_img_root(ref) (r) {
+	return "/.colony/img/" + substr(sha256(ref), 0, 24)
+}
+
+// reloc.gz: the image's root as a cpio archive under oci_img_root, appended
+// to the guest initrd of pods whose initContainers use it; built once, in a jail
+func oci_reloc(ref) (r) {
+	d := oci_dir(ref)
+	if file_size(d+"/reloc.gz") > 0 {
+		return ""
+	}
+	tmb := file_size(d+"/initrd.gz")*5/1048576 + 256
+	sh := "set -e; mkdir -p /tmp/r" + oci_img_root(ref) + "; cd /tmp/r" + oci_img_root(ref) + "; gzip -dc /out/initrd.gz | cpio -id 2>/dev/null; rm -rf ./init ./.colony; cd /tmp/r; find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -1 > /out/reloc.gz.part; mv /out/reloc.gz.part /out/reloc.gz"
+	code, _, _ := exec("cell run --quiet --net none --no-cgroup --tmp-mib " + str(tmb) + " --bind " + shq(d+":/out:rw") + " -- sh -c " + shq(sh) + " >" + shq(d+"/reloc.log") + " 2>&1")
+	if code != 0 || file_size(d+"/reloc.gz") <= 0 {
+		return "unpacking initContainer image " + ref + " failed: " + trim(read_file(d+"/reloc.log"))
+	}
+	return ""
+}
+
+func oci_ready_ref(ref) (r) {
+	d := oci_dir(ref)
 	if file_size(d+"/initrd.gz") > 0 && file_size(d+"/config") > 0 && read_file(d+"/init.sha") == sha256(oci_init()) {
 		return ""
 	}
 	if alive(read_int(d + "/pulling")) {
-		return "pulling image " + p.oci
+		return "pulling image " + ref
 	}
 	ef := d + "/error"
 	if file_size(ef) > 0 && now_ms()-read_int(d+"/error.at") < 30000 {
 		return "image pull failed (retrying every 30 s): " + read_file(ef)
 	}
 	system("umask 077 && mkdir -p " + shq(d))
-	_, out, _ := exec(shq(self_exe()) + " pull " + shq(p.oci) + " >>" + shq(d+"/pull.log") + " 2>&1 </dev/null & echo $!")
+	_, out, _ := exec(shq(self_exe()) + " pull " + shq(ref) + " >>" + shq(d+"/pull.log") + " 2>&1 </dev/null & echo $!")
 	write_file(d+"/pulling", trim(out))
-	return "pulling image " + p.oci
+	return "pulling image " + ref
 }
 
 // the guest shell command for an image pod
@@ -483,11 +598,26 @@ func oci_command(p) (r) {
 	// marked :i exist only while the initContainers run; the app's are bound
 	// after them, so each container sees its own mounts
 	edone := []string{}
+	evols := []string{}
 	for _, e := range p.empties {
-		ev := split(split(e, ":")[0], "/")[0]
+		evols = append(evols, split(split(e, ":")[0], "/")[0])
+	}
+	for _, ml := range p.init_mounts {
+		for _, mt := range split(ml, " ") {
+			if has_prefix(mt, "e:") {
+				evols = append(evols, split(split(substr(mt, 2, len(mt)), ">")[0], "/")[0])
+			}
+		}
+	}
+	for _, ev := range evols {
 		if !contains_str(edone, ev) {
 			edone = append(edone, ev)
-			sc = sc + "mkdir -p /.colony/empty/" + ev + " && mount -t tmpfs -o mode=1777 emptydir /.colony/empty/" + ev + "; "
+			if contains_str(p.empty_memory, ev) {
+				sc = sc + "mkdir -p /.colony/empty/" + ev + " && mount -t tmpfs -o mode=1777 emptydir /.colony/empty/" + ev + "; "
+			} else {
+				// on the scratch disk the guest init mounted at /.colony/empty
+				sc = sc + "mkdir -p /.colony/empty/" + ev + " && chmod 1777 /.colony/empty/" + ev + "; "
+			}
 		}
 	}
 	ibind := ""
@@ -527,10 +657,16 @@ func oci_command(p) (r) {
 	// restarts the pod, as the kubelet would)
 	if len(p.init) > 0 {
 		sc = sc + ibind
-		for _, ic := range p.init {
-			sc = sc + oci_as_user(p, ic) + " || exit $?; "
+		for ii, ic := range p.init {
+			if ii < len(p.init_images) && p.init_images[ii] != "" {
+				sc = sc + oci_init_other(p, p.init_images[ii], p.init_mounts[ii], ic) + " || exit $?; "
+			} else {
+				sc = sc + oci_as_user(p, ic) + " || exit $?; "
+			}
 		}
-		sc = sc + iun
+		// what the initContainers wrote is on the disks before the app
+		// starts (as it would be on a real disk once they exited)
+		sc = sc + iun + "sync; "
 	}
 	sc = sc + mbind
 	return sc + "exec " + oci_as_user(p, "exec"+q)
@@ -576,7 +712,7 @@ func oci_guest_initrd(p, inst, sc) (r) {
 		system("chmod 755 " + shq(x+f) + " 2>/dev/null")
 	}
 	out := runf(inst, "initrd")
-	code, _, _ := exec("umask 077 && (cd " + shq(x) + " && find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -1) > " + shq(out+".extra") + " && cat " + shq(base) + " " + shq(out+".extra") + " > " + shq(out))
+	code, _, _ := exec("umask 077 && (cd " + shq(x) + " && find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -1) > " + shq(out+".extra") + " && cat " + shq(base) + oci_reloc_list(p) + " " + shq(out+".extra") + " > " + shq(out))
 	remove(out + ".extra")
 	clear_tree(x)
 	if code != 0 {

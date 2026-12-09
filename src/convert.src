@@ -547,6 +547,7 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	xfiles := []string{}
 	scratch := []string{}
 	empties := []string{}
+	memv := []string{}
 	vsizes := []string{}
 	vct := ""
 	for _, vi := range ykids(m, base, "spec.volumeClaimTemplates") {
@@ -698,6 +699,9 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		} else if yk(m, base, vp+".hostPath") == "map" {
 			binds = append(binds, yv(m, base, vp+".hostPath.path")+":"+cv_top(mpath, vn, what, acc)+mode)
 		} else if yk(m, base, vp+".emptyDir") == "map" && vm {
+			if yv(m, base, vp+".emptyDir.medium") == "Memory" && !contains_str(memv, k_name(vn)) {
+				memv = append(memv, k_name(vn))
+			}
 			// one tmpfs per emptyDir, shared by its subPaths and by the
 			// initContainers that mount it
 			if mpath != "/tmp" {
@@ -752,14 +756,14 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	// initContainers of an image VM: same image, run in order in the guest
 	// before the app (their emptyDir mounts join the pod's)
 	inits := []string{}
+	iimgs := []string{}
+	imnts := []string{}
 	if vm {
 		for _, ii := range ykids(m, base, ps+".initContainers") {
 			ip := ps + ".initContainers." + ii
 			iname := yv(m, base, ip+".name")
-			if yv(m, base, ip+".image") != img {
-				cv_note(acc, what, "initContainer "+iname+" dropped: its image "+yv(m, base, ip+".image")+" is not the pod's ("+img+"); colony runs initContainers inside the pod's own image VM")
-				continue
-			}
+			iimg := yv(m, base, ip+".image")
+			other := iimg != "" && iimg != img
 			iargv := ystrs(m, base, ip+".command")
 			for _, a := range ystrs(m, base, ip+".args") {
 				iargv = append(iargv, a)
@@ -779,6 +783,7 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 				ic = ic + " " + shq(a)
 			}
 			inits = append(inits, ic)
+			imounts := ""
 			for _, mi := range ykids(m, base, ip+".volumeMounts") {
 				mp := ip + ".volumeMounts." + mi
 				ivn := yv(m, base, mp+".name")
@@ -795,18 +800,53 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 					iv = iv + "/" + isub
 				}
 				ent := iv + ":" + cv_top(ipath, ivn, what, acc)
+				if other {
+					// its own root: mounts listed for the chroot
+					if ivp != "" && yk(m, base, ivp+".emptyDir") == "map" {
+						imounts = imounts + " e:" + iv + ">" + ipath
+					} else if ivp != "" && yk(m, base, ivp+".persistentVolumeClaim") == "map" || ivp == "" && contains("\n"+vct, "\n"+ivn+"\n") {
+						vb := k_name(ivn)
+						if ivp != "" {
+							vb = k_name(yv(m, base, ivp+".persistentVolumeClaim.claimName"))
+						} else if kind != "StatefulSet" {
+							vb = k_name(name + "-" + ivn)
+						}
+						if !contains(" "+join(vols, " "), " "+vb+":") && !contains(" "+join(vols, " "), " "+vb+"/") {
+							cv_note(acc, what, "initContainer "+iname+": volume "+ivn+" dropped: the app container does not mount it, so the VM has no disk for it")
+						} else {
+							isb := ""
+							if isub != "" && sub_ok(isub) {
+								isb = "/" + isub
+							}
+							imounts = imounts + " v:" + vb + isb + ">" + ipath
+						}
+					} else {
+						cv_note(acc, what, "initContainer "+iname+": mount "+ipath+" dropped (only emptyDirs and the app's volumes reach an initContainer with its own image)")
+					}
+					continue
+				}
 				// ":i": mounted only while the initContainers run
 				if ivp != "" && yk(m, base, ivp+".emptyDir") == "map" && ipath != "/tmp" && !contains_str(empties, ent) && !contains_str(empties, ent+":i") {
 					empties = append(empties, ent+":i")
 				}
 			}
+			if other {
+				iimgs = append(iimgs, iimg)
+				imnts = append(imnts, trim(imounts))
+			} else {
+				iimgs = append(iimgs, "")
+				imnts = append(imnts, "")
+			}
 		}
 	}
 	if len(inits) > 0 {
-		f = f + ",\"init\":" + cv_strs(inits)
+		f = f + ",\"init\":" + cv_strs(inits) + ",\"init_images\":" + cv_strs(iimgs) + ",\"init_mounts\":" + cv_strs(imnts)
 	}
 	if len(empties) > 0 {
 		f = f + ",\"empties\":" + cv_strs(empties)
+	}
+	if len(memv) > 0 {
+		f = f + ",\"empty_memory\":" + cv_strs(memv)
 	}
 	if len(scratch) > 0 {
 		f = f + ",\"scratch\":" + cv_strs(scratch)

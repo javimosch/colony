@@ -9,7 +9,7 @@ fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 O=$($C convert -f $FX --kernel /boot/k 2>/dev/null)
 q() { echo "$O" | python3 -c "import json,sys; d=json.load(sys.stdin); p=[x for x in d['pods'] if x['name']=='db'][0]; print(($1))"; }
 [ "$(q "p['runtime'], p['oci']")" = "('spore', 'example/db:1')" ] && ok "image container -> spore VM of its image" || ko "runtime: $(q p)"
-[ "$(q "len(p['init']), 'STAGE=' in p['init'][0] or 'STAGE' in p['init'][0], 'cp -r' in p['init'][0]")" = "(1, True, True)" ] && echo "$O" | grep -q "initContainer other dropped: its image busybox" && ok "same-image initContainer kept with its env; other image dropped with a note" || ko "init: $(q "p.get('init')")"
+[ "$(q "len(p['init']), 'STAGE' in p['init'][0], 'cp -r' in p['init'][0], p['init_images']")" = "(2, True, True, ['', 'busybox'])" ] && ok "initContainers kept in order with their env; one with another image records it" || ko "init: $(q "p.get('init'), p.get('init_images')")"
 [ "$(q "sorted(p['empties'])")" = "['empty/app-dir:/opt/app', 'empty:/emptydir:i', 'shm:/dev/shm']" ] && ok "emptyDirs: subPaths share one volume, init-only mount marked :i, /tmp left to the guest, /dev/shm kept" || ko "empties: $(q "p.get('empties')")"
 q "p['files']" | grep -q "'/opt/db/conf/my.cnf=config:cfg-my-cnf'" && ok "configMap subPath: one file at the mount path" || ko "subPath file: $(q "p.get('files')")"
 q "p['files']" | grep -q "'/secrets/password=secret:sec-password'" && q "p['files']" | grep -q "'/secrets/conf/my.cnf=config:cfg-my-cnf'" && ok "projected: secret and configMap items in one directory" || ko "projected: $(q "p.get('files')")"

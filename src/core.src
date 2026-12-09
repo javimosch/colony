@@ -35,6 +35,9 @@ type Pod struct {
 	fs_group int
 	empties []string
 	init []string
+	init_images []string
+	init_mounts []string
+	empty_memory []string
 	expose_mode string
 	oci string
 	volume_mib int
@@ -226,7 +229,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p) + oci_gen(p) + startup_gen(p) + cpu_gen(p) + "|e" + json(p.empties) + json(p.init) + "|u" + str(p.run_as_user) + ":" + str(p.run_as_group) + ":" + str(p.fs_group))))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p) + oci_gen(p) + startup_gen(p) + cpu_gen(p) + "|e" + json(p.empties) + json(p.init) + json(p.init_images) + json(p.init_mounts) + json(p.empty_memory) + "|u" + str(p.run_as_user) + ":" + str(p.run_as_group) + ":" + str(p.fs_group))))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -337,8 +340,8 @@ func check_pod(raw) (r) {
 	if len(p.volumes) > 0 && p.runtime == "spore" && p.oci == "" {
 		return "runtime spore supports volumes only with oci"
 	}
-	if p.oci != "" && len(vm_disk_names(p, "")) > 4 {
-		return "an oci pod has at most four volumes (its VM has four disk slots)"
+	if p.oci != "" && vm_disk_count(p) > 4 {
+		return "an oci pod has at most four disks: its volumes, plus one for its emptyDirs (its VM has four disk slots)"
 	}
 	if p.oci != "" && len(p.volumes) > 0 && p.replicas > 1 && p.kind != "stateful" {
 		return "an oci pod with volumes runs one replica (each disk is locked by its VM); kind stateful gives each replica its own"
@@ -1717,6 +1720,17 @@ func start_spore(p, inst) (r) {
 		if len(disks) != len(vm_disk_names(p, inst)) {
 			return -1
 		}
+		// emptyDirs (not medium Memory) live on a scratch disk, made anew at
+		// every start (sparse: only what is written takes host disk)
+		if vm_empty_on_disk(p) {
+			ei := runf(inst, "empty.img")
+			remove(ei)
+			code, _, _ := exec("umask 077 && truncate -s 8G " + shq(ei) + " && mkfs.ext4 -q -F -m 0 -E root_owner=0:0 " + shq(ei) + " 2>/dev/null")
+			if code != 0 {
+				return -1
+			}
+			disks = append(disks, ei)
+		}
 		disk = join(disks, "\n")
 	} else {
 		for _, e := range p.env {
@@ -1745,7 +1759,17 @@ func start_spore(p, inst) (r) {
 			kib = file_size(initrd) * 4 / 1024
 		}
 		ram = ram + kib*2/1024 + file_size(initrd)/1048576 + 64
-		if len(p.scratch) > 0 || len(p.empties) > 0 {
+		// initContainer images unpacked beside the app's
+		for _, im := range p.init_images {
+			if im != "" {
+				ik := read_int(oci_dir(im) + "/root.kib")
+				if ik <= 0 {
+					ik = file_size(oci_dir(im)+"/reloc.gz") * 4 / 1024
+				}
+				ram = ram + ik*2/1024 + file_size(oci_dir(im)+"/reloc.gz")/1048576
+			}
+		}
+		if len(p.scratch) > 0 || len(p.empty_memory) > 0 {
 			// emptyDirs are tmpfs in the guest
 			ram = ram + 256
 		}
@@ -1783,6 +1807,12 @@ func start_spore(p, inst) (r) {
 		names := vm_disk_names(p, inst)
 		for di, dpath := range split(disk, "\n") {
 			cl = cl + " virtio_mmio.device=" + mmio[di]
+			if di >= len(names) {
+				// the emptyDir scratch disk
+				net = net + " --disk " + shq(dpath)
+				vl = append(vl, str(di)+"+-+/.colony/empty+rw")
+				continue
+			}
 			// read-only only when every mount of this disk is
 			allro := true
 			for _, v := range p.volumes {
@@ -1891,6 +1921,45 @@ func vol_name(p, inst, v) (r) {
 		return n + "-" + inst
 	}
 	return n
+}
+
+// the emptyDir volumes of an image VM (the app's and its initContainers')
+func vm_empty_vols(p) (r) {
+	r = []string{}
+	for _, e := range p.empties {
+		v := split(split(e, ":")[0], "/")[0]
+		if !contains_str(r, v) {
+			r = append(r, v)
+		}
+	}
+	for _, ml := range p.init_mounts {
+		for _, mt := range split(ml, " ") {
+			if has_prefix(mt, "e:") {
+				v := split(split(substr(mt, 2, len(mt)), ">")[0], "/")[0]
+				if !contains_str(r, v) {
+					r = append(r, v)
+				}
+			}
+		}
+	}
+}
+
+// some emptyDir lives on disk (not medium Memory)
+func vm_empty_on_disk(p) (r) {
+	for _, v := range vm_empty_vols(p) {
+		if !contains_str(p.empty_memory, v) {
+			return true
+		}
+	}
+	return false
+}
+
+// the VM's disks: its volumes, plus the emptyDir scratch disk
+func vm_disk_count(p) (r) {
+	r = len(vm_disk_names(p, ""))
+	if vm_empty_on_disk(p) {
+		r = r + 1
+	}
 }
 
 // image guests (colony's init) wait for the relay's go byte

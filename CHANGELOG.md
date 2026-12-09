@@ -22,6 +22,12 @@
   pipe a non-root app can reopen; Service names reachable from a VM; the
   command in the initrd instead of the kernel command line (postgres's env
   was too long); guest RAM sized from the unpacked image.
+- Image VMs: initContainers with another image run too, chrooted in that
+  image's root (pulled and unpacked into the guest), with their emptyDirs
+  and the app's volumes; no longer dropped. emptyDirs live on a sparse
+  scratch disk made anew at each start, not in guest RAM
+  (`medium: Memory` stays tmpfs). Volumes were already disk images on the
+  node. tests/initc-vm.sh (~25 s, needs KVM and Docker Hub).
 - Fix: the VM relay paired clients with guest connections opened long
   before, which the app (mariadb) had already dropped. The guest now dials
   its app only when a client arrives, and a probe of a VM port succeeds

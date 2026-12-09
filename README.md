@@ -217,8 +217,10 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   `helm create` chart and the Bitnami redis, postgresql and wordpress
   (+ mariadb, with its Ingress) charts install and run this way
   (`tests/helm-vm.sh`, needs Docker Hub; ~5 min). In a VM, colony also runs
-  same-image initContainers before the app, gives each emptyDir one tmpfs
-  shared by its subPaths, applies runAsUser/runAsGroup/fsGroup, mounts
+  initContainers before the app (one with another image runs chrooted in
+  that image's root, unpacked in the guest), keeps emptyDirs on a scratch
+  disk made anew at each start (`medium: Memory` ones in RAM), shared by
+  their subPaths, applies runAsUser/runAsGroup/fsGroup, mounts
   projected Secret/ConfigMap volumes and single-file subPath mounts, and lets
   VMs reach Services by name (spore carries each to its cluster IP). In a VM, mounts keep the
   chart's paths, ConfigMap `defaultMode`/`mode` execute bits apply, emptyDirs
