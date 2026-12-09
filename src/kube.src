@@ -1156,7 +1156,7 @@ func kube_node_log(inst, q) (st, out) {
 	if nm == "" || n.api_port <= 0 {
 		return 404, ""
 	}
-	s, o, e := http_request("GET", "http://"+n.addr+":"+str(n.api_port)+"/v1/logs/"+inst+q, []string{"Authorization: Bearer " + node_token_for(nm)}, "")
+	s, o, e := http_to("klog-"+inst, "GET", "http://"+n.addr+":"+str(n.api_port)+"/v1/logs/"+inst+q, []string{"Authorization: Bearer " + node_token_for(nm)}, "", 5)
 	if e != "" {
 		return 502, ""
 	}

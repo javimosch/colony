@@ -1260,7 +1260,7 @@ func proxy_logs(inst, q) (r) {
 	if n.api_port <= 0 {
 		return jerr("404 Not Found", "node "+nm+" does not serve logs (older agent)")
 	}
-	st, out, err := http_request("GET", "http://"+n.addr+":"+str(n.api_port)+"/v1/logs/"+inst+"?tail="+str(tail_param(q)), []string{"Authorization: Bearer " + node_token_for(nm)}, "")
+	st, out, err := http_to("rlog-"+inst, "GET", "http://"+n.addr+":"+str(n.api_port)+"/v1/logs/"+inst+"?tail="+str(tail_param(q)), []string{"Authorization: Bearer " + node_token_for(nm)}, "", 5)
 	if err != "" {
 		return jerr("502 Bad Gateway", "node "+nm+" unreachable: "+err)
 	}
@@ -1697,7 +1697,7 @@ func follow_loop(url, promote_after) {
 	last := now_ms()
 	for ha_role() == "standby" {
 		arena {
-			st, out, err := http_request("GET", url+"/v1/replica", []string{"Authorization: Bearer " + token()}, "")
+			st, out, err := http_to("follow", "GET", url+"/v1/replica", []string{"Authorization: Bearer " + token()}, "", 5)
 			if err == "" && st == 200 && replica_apply(out) {
 				last = now_ms()
 				write_file(sdir()+"/synced_at", str(last))

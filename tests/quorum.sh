@@ -14,7 +14,7 @@ waitfor() { n=$2; i=0; while [ $i -lt $n ]; do eval "$1" && return 0; sleep 0.2;
 export COLONY_TOKEN=q-$$; unset COLONY_SERVER
 PA=$("$(dirname "$0")/freeport"); PB=$((PA+1)); PC=$((PA+2)); PX=$((PA+3)); DEAD1=$((PA+8)); DEAD2=$((PA+9))
 U() { echo http://127.0.0.1:$1; }
-FL="--lease-ms 1200 --election-ms 1500-2000"
+FL="--lease-ms 1200 --election-ms 1500-2500"
 # start NAME PORT PEERS...  (pid in $PID_NAME)
 start() { n=$1; p=$2; shift 2; ps=$(echo "$@" | tr ' ' ','); COLONY_HOME=$T/$n $C serve --port $p --advertise $(U $p) --peers $ps $FL 2>$T/$n.err & eval "PID_$n=$!"; PIDS="$PIDS $!"; }
 ha() { curl -s -m 1 -H "Authorization: Bearer $COLONY_TOKEN" $(U $1)/v1/ha; }
@@ -44,7 +44,8 @@ waitfor '[ "$(f $L "d[\"following\"]")" = "$(U $L2)" ]' 60 && [ "$(role $L)" = s
 S2=$L
 case $L2 in $PA) F=$PID_A ;; $PB) F=$PID_B ;; *) F=$PID_C ;; esac
 kill -STOP $F
-waitfor '[ "$(role $S2)" = primary ]' 100 && ok "a standby is elected while the old primary is frozen" || ko "no election during freeze: $(ha $S2)"
+SURV=""; for p in $PA $PB $PC; do [ $p != $L2 ] && SURV="$SURV $p"; done
+waitfor '[ "$(nprim $SURV)" = 1 ]' 100 && S2=$(leader $SURV | head -1) && ok "one of the two survivors is elected while the old primary is frozen" || ko "no election during freeze: $(for p in $SURV; do ha $p | head -c 160; echo; done)"
 kill -CONT $F
 code=$(put $L2 3)
 [ "$code" = 503 ] && ok "the resumed old primary refuses its first write (lease checked at request time)" || ko "first write after resume: $code"
@@ -62,4 +63,9 @@ code=$(put $L3 4)
 COLONY_HOME=$T/w $C serve --port $((PA+5)) --advertise $(U $((PA+5))) --peers $(U $DEAD1),$(U $DEAD2) --lease-ms 3000 --election-ms 2000-3000 2>/dev/null & PIDS="$PIDS $!"
  waitfor 'curl -s -m 1 $(U $((PA+5)))/_health >/dev/null' 30
 ha $((PA+5)) | grep -q 'lease_ms (3000) >= the minimum election timeout (2000)' && ok "colony ha warns when the lease is not shorter than the minimum election timeout" || ko "warning: $(ha $((PA+5)) | head -c 300)"
+# http_request has no timeout: against a frozen server colony ha must still return (bounded)
+WP=$(pgrep -f "[p]ort $((PA+5)) --advertise"); kill -STOP $WP
+s0=$(date +%s); out=$(COLONY_SERVER=$(U $((PA+5))) timeout 20 $C ha 2>&1); s1=$(date +%s)
+kill -CONT $WP
+[ $((s1-s0)) -le 8 ] && echo "$out" | grep -q unreachable && ok "colony ha against a frozen server returns in $((s1-s0)) s (bounded calls)" || ko "frozen ha: $((s1-s0)) s: $out"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

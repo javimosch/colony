@@ -13,7 +13,8 @@ cleanup() {
   for p in alpha beta cli; do COLONY_SERVER= COLONY_HOME=$T/l $C delete $p >/dev/null 2>&1; done
   COLONY_SERVER= COLONY_HOME=$T/l $C agent --once >/dev/null 2>&1
 }
-trap cleanup EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'cleanup; "$REAP" "$T"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 st() { $C get | grep -o "\"name\":\"$1\"[^}]*" ; }
 waitfor() { i=0; while [ $i -lt 75 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }

@@ -8,7 +8,8 @@ set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER
 PIDS=""
-trap 'kill $PIDS 2>/dev/null' EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'kill $PIDS 2>/dev/null; "$REAP" "$T"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { i=0; while [ $i -lt 75 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
 P=$("$(dirname "$0")/freeport"); S=$((P+1)); export COLONY_TOKEN=ha-$$-token COLONY_NODE_TIMEOUT_MS=1500

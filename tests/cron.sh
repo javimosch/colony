@@ -7,7 +7,8 @@ C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); export COLONY_HOME=$T; unset COLONY_SERVER
 AG=""
 cleanup() { for p in tick slow rep later; do $C delete $p >/dev/null 2>&1; done; [ -n "$AG" ] && sleep 0.5; kill $AG 2>/dev/null; $C agent --once >/dev/null 2>&1; }
-trap cleanup EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'cleanup; "$REAP" "$T"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 st() { $C get | grep -o "\"name\":\"$1\"[^}]*" ; }
 waitfor() { i=0; while [ $i -lt 60 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }

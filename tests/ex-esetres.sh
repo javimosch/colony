@@ -10,7 +10,8 @@ E=${ESETRES_BIN:-$HOME/ai/machin-esetres/machin-esetres}
 [ -x "$E" ] || { echo "skipped: no esetres binary"; echo PASS; exit 0; }
 mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER; T=$COLONY_HOME
 export COLONY_PORT_BASE=$(( 30000 + $$ % 3000 * 4 )); SP=$("$(dirname "$0")/freeport")
-trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "$T/" 2>/dev/null' EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "$T/" 2>/dev/null; "$REAP" "$T"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 mkdir -p $T/bin $T/volumes/s3data && cp "$E" $T/bin/esetres
 TOK=$($T/bin/esetres -d $T/volumes/s3data bucket create media | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')

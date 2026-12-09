@@ -5,7 +5,8 @@
 set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); PIDS=""
-trap 'kill $PIDS 2>/dev/null' EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'kill $PIDS 2>/dev/null; "$REAP" "$T"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 st() { $C get | grep -o "\"name\":\"$1\"[^}]*" ; }
 waitfor() { i=0; while [ $i -lt 60 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }

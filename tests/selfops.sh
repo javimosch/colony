@@ -3,7 +3,8 @@
 set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); HP=""
-trap 'kill $HP 2>/dev/null' EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'kill $HP 2>/dev/null; "$REAP" "$T"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 FEEDBACK_RELAY=off $C feedback "hi" -kind idea | grep -q '"ok":true,"data":{"id":"[0-9a-f]\{32\}","stored":0,"relayed":0}' && ok "feedback with relay off" || ko "feedback off"
 FEEDBACK_RELAY=http://127.0.0.1:9 $C feedback "hi" 2>/dev/null; [ $? = 0 ] && ok "unreachable relay does not fail the caller" || ko "feedback failed caller"

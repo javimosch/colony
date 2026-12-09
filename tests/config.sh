@@ -3,7 +3,8 @@
 set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); PIDS=""
-trap 'for p in $PIDS; do kill $p 2>/dev/null; done; sleep 0.3; pkill -f "colony-ctest-$$"' EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'for p in $PIDS; do kill $p 2>/dev/null; done; sleep 0.3; pkill -f "colony-ctest-$$"; "$REAP" "$T"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 export COLONY_HOME=$T/l; unset COLONY_SERVER
 POD='{"name":"cfg","cmd":["sh","-c","echo \"mode=$MODE pw=$DB_PW\"; exec sleep 300 # colony-ctest-'$$'"],"env":["MODE=prod"],"secrets":["DB_PW=db-pass"]}'

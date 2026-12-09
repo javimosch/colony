@@ -1,0 +1,12 @@
+#!/bin/sh
+# reap DIR: stop every process whose command line mentions DIR/ (cell runs,
+# node agents, fixtures of one test), children first, then KILL stragglers.
+# Refuses an empty or short DIR so it can never match everything.
+d=${1:-}
+case "$d" in /tmp/colony-tests/?*) ;; *) exit 0 ;; esac
+me=$$
+pids() { pgrep -f "$d/" | grep -vx "$me"; }
+for v in $(pids); do pkill -P "$v" 2>/dev/null; kill "$v" 2>/dev/null; done
+sleep 0.3
+for v in $(pids); do pkill -9 -P "$v" 2>/dev/null; kill -9 "$v" 2>/dev/null; done
+exit 0

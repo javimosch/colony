@@ -12,7 +12,8 @@ VB=${VAULT_BIN:-$HOME/ai/machin-vault/machin-vault}; G=${GRANGE_BIN:-$HOME/ai/gr
 { [ -x "$VB" ] && [ -x "$G" ]; } || { echo "skipped: no machin-vault/grange binary"; echo PASS; exit 0; }
 mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER; T=$COLONY_HOME
 export COLONY_PORT_BASE=$(( 30000 + $$ % 3000 * 4 )); SP=$("$(dirname "$0")/freeport")
-trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "$T/" 2>/dev/null' EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "$T/" 2>/dev/null; "$REAP" "$T"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { i=0; while [ $i -lt 75 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
 arts() { ls $T/volumes/vstore/grange-data 2>/dev/null | grep -v '\.json$' | wc -l; }

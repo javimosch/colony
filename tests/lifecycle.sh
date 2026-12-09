@@ -3,7 +3,8 @@
 set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER; T=$COLONY_HOME
-trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "colony-mtest-$$"' EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "colony-mtest-$$"; "$REAP" "$T"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 restarts() { $C get | grep -o "\"name\":\"$1\"[^}]*" | grep -o '"restarts":[0-9]*' | cut -d: -f2; }
 

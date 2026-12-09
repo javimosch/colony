@@ -3,7 +3,8 @@
 set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER
-trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "colony-ltest-$$"' EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'kill $AG 2>/dev/null; "$REAP" "$COLONY_HOME"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 printf '{"name":"crash","cmd":["sh","-c","exit 1 # colony-ltest-%s"]}' $$ > $COLONY_HOME/c.json
 printf '{"name":"once","cmd":["true"],"restart":"never"}' > $COLONY_HOME/o.json

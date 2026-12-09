@@ -4,7 +4,8 @@ set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); PIDS=""
 cleanup() { for p in $PIDS; do kill $p 2>/dev/null; done; sleep 0.3; pkill -f "colony-test-$$" 2>/dev/null; }
-trap cleanup EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'cleanup; "$REAP" "$T"' EXIT
 export COLONY_TOKEN=t-$$ COLONY_NODE_TIMEOUT_MS=2000
 PORT=$("$(dirname "$0")/freeport")
 fails=0

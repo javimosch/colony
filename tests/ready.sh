@@ -4,7 +4,8 @@ set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX)
 export COLONY_HOME=$T; unset COLONY_SERVER
-trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "colony-rdtest-$$"' EXIT
+REAP=$(cd "$(dirname "$0")" && pwd)/reap
+trap 'kill $AG 2>/dev/null; sleep 0.3; pkill -f "colony-rdtest-$$"; "$REAP" "$T"' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { i=0; while [ $i -lt 40 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
 nready() { $C get | grep -o '"ready":true' | wc -l; }

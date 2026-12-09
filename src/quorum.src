@@ -243,11 +243,15 @@ func q_follow_tick(tried) (r) {
 	if span <= 0 {
 		span = 1
 	}
-	wait := q_emin() + (now_ms()+my_pid()*7919)%span
 	base := last
 	if tried > base {
 		base = tried
 	}
+	// the random wait is fixed for a period of silence (derived from where the
+	// silence began and this process, not from the clock on every tick):
+	// recomputing it each tick made every standby fire right after the minimum
+	// timeout, together, and split the vote again and again
+	wait := q_emin() + (base+my_pid()*7919)%span
 	if now_ms()-base >= wait {
 		q_elect()
 		return now_ms()
@@ -270,5 +274,41 @@ func q_loop() {
 			}
 		}
 		sleep(250)
+	}
+}
+
+// http_request has no timeout: a peer that accepts the connection and then
+// never answers (a frozen process, a stuck VM) blocks the caller forever.
+// This is the same call through curl, bounded to secs. tag names the caller's
+// scratch files (header and body files are 0600 and removed afterwards).
+func http_to(tag, method, url, headers, body, secs) (st, out, err) {
+	d := home() + "/haq"
+	mkdir(d)
+	t := d + "/h-" + str(my_pid()) + "-"
+	for _, ch := range split(tag, "") {
+		if contains("abcdefghijklmnopqrstuvwxyz0123456789-", ch) {
+			t = t + ch
+		} else {
+			t = t + "_"
+		}
+	}
+	system("umask 077 && : > " + shq(t+".hdr") + " && : > " + shq(t+".body"))
+	write_file(t+".hdr", join(headers, "\n")+"\n")
+	c := "curl -s -m " + str(secs) + " -X " + shq(method) + " -H @" + shq(t+".hdr") + " -o " + shq(t+".out") + " -w '%{http_code}'"
+	if body != "" {
+		write_file(t+".body", body)
+		c = c + " --data-binary @" + shq(t+".body")
+	}
+	code, o, _ := exec(c + " " + shq(url) + " 2>/dev/null")
+	out = read_file(t + ".out")
+	remove(t + ".hdr")
+	remove(t + ".body")
+	remove(t + ".out")
+	st = parse_int(trim(o))
+	err = ""
+	if code == 28 {
+		err = "timeout"
+	} else if code != 0 {
+		err = "connect"
 	}
 }
