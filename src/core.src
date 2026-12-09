@@ -38,6 +38,7 @@ type Pod struct {
 	init_images []string
 	init_mounts []string
 	empty_memory []string
+	exec_probes []string
 	expose_mode string
 	oci string
 	volume_mib int
@@ -229,7 +230,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p) + oci_gen(p) + startup_gen(p) + cpu_gen(p) + "|e" + json(p.empties) + json(p.init) + json(p.init_images) + json(p.init_mounts) + json(p.empty_memory) + "|u" + str(p.run_as_user) + ":" + str(p.run_as_group) + ":" + str(p.fs_group))))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p) + oci_gen(p) + startup_gen(p) + cpu_gen(p) + "|e" + json(p.empties) + json(p.init) + json(p.init_images) + json(p.init_mounts) + json(p.empty_memory) + json(p.exec_probes) + "|u" + str(p.run_as_user) + ":" + str(p.run_as_group) + ":" + str(p.fs_group))))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -790,7 +791,7 @@ func probe_failed(p, inst, now) (r) {
 		return false
 	}
 	write_file(runf(inst, "plast"), str(now))
-	c := "PORT=" + str(read_int(runf(inst, "port"))) + " timeout 2"
+	c := "PORT=" + str(read_int(runf(inst, "port"))) + " EPORT=" + str(read_int(runf(inst, "eport"))) + " timeout 2"
 	for _, x := range p.probe {
 		c = c + " " + shq(x)
 	}
@@ -814,7 +815,7 @@ func startup_passed(p, inst, now) (r) {
 		return false
 	}
 	write_file(runf(inst, "slast"), str(now))
-	c := "PORT=" + str(read_int(runf(inst, "port"))) + " timeout 2"
+	c := "PORT=" + str(read_int(runf(inst, "port"))) + " EPORT=" + str(read_int(runf(inst, "eport"))) + " timeout 2"
 	for _, x := range p.startup {
 		c = c + " " + shq(x)
 	}
@@ -908,7 +909,7 @@ func reconcile_list(want) (r) {
 			}
 			if len(p.ready) > 0 && now-read_int(runf(inst, "rlast")) >= p.probe_every_ms {
 				write_file(runf(inst, "rlast"), str(now))
-				c := "PORT=" + str(read_int(runf(inst, "port"))) + " timeout 2"
+				c := "PORT=" + str(read_int(runf(inst, "port"))) + " EPORT=" + str(read_int(runf(inst, "eport"))) + " timeout 2"
 				for _, x := range p.ready {
 					c = c + " " + shq(x)
 				}
@@ -1847,6 +1848,28 @@ func start_spore(p, inst) (r) {
 		}
 		cl = cl + " colony.vols=" + join(vl, ",")
 	}
+	eport := 0
+	eback := 0
+	if p.oci != "" && len(p.exec_probes) > 0 {
+		// exec probes: the guest dials 192.0.2.1:9001, carried to a second
+		// relay whose front port (EPORT) the probes use
+		// free_port can return the same port twice (nothing binds it yet)
+		eport = free_port()
+		for eport == port || eport == back {
+			eport = eport + 1
+		}
+		eback = eport + 1
+		for eback == port || eback == back {
+			eback = eback + 1
+		}
+		write_file(runf(inst, "eport"), str(eport))
+		if !contains(net, "--net on") {
+			net = net + " --net on --isolate off"
+			cl = cl + " virtio_mmio.device=4K@0xd0001000:6"
+		}
+		cl = cl + " colony.exec=1"
+		net = net + " --tcp-allow 192.0.2.1:9001=127.0.0.1:" + str(eback)
+	}
 	if p.oci != "" && len(vm_services()) > 0 {
 		if !contains(net, "--net on") {
 			net = net + " --net on --isolate off"
@@ -1859,9 +1882,16 @@ func start_spore(p, inst) (r) {
 		net = net + " --stop-send colony-stop --stop-grace-ms 4000"
 	}
 	c := shq(bin) + " " + shq(p.kernel) + " --initrd " + shq(initrd) + " --cmdline " + shq(cl) + " --ram-mib " + str(ram) + " --timeout-ms " + tmo + net + " --expect-file " + shq(runf(inst, "expect")) + " --report " + shq(runf(inst, "report"))
-	if back > 0 {
-		// one process to track: a shell that runs the relay and spore and stops both
-		c = "sh -c " + shq(shq(self_exe())+" vmrelay "+str(port)+" "+str(back)+vm_go(p)+" & r=$!; "+c+" & s=$!; trap 'kill $s $r 2>/dev/null' TERM; wait $s; kill $r 2>/dev/null")
+	if back > 0 || eback > 0 {
+		// one process to track: a shell that runs the relays and spore and stops them all
+		rl := ""
+		if back > 0 {
+			rl = shq(self_exe()) + " vmrelay " + str(port) + " " + str(back) + vm_go(p) + " & r=$!; "
+		}
+		if eback > 0 {
+			rl = rl + shq(self_exe()) + " vmrelay " + str(eport) + " " + str(eback) + " & e=$!; "
+		}
+		c = "sh -c " + shq(rl+c+" & s=$!; trap 'kill $s ${r:-} ${e:-} 2>/dev/null' TERM; wait $s; kill ${r:-} ${e:-} 2>/dev/null")
 	}
 	log := home() + "/logs/" + inst + ".log"
 	code, out, _ := exec("bash -c " + shq("( "+close_fds_sh()+"; exec "+c+" ) >>"+shq(log)+" 2>&1 </dev/null & echo $!"))

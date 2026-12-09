@@ -136,17 +136,20 @@ func cv_probe(m, base, pr, port_expr, acc) (r) {
 		if acc["vm"] != "1" {
 			return ystrs(m, base, pr+".exec.command")
 		}
-		// colony runs probes on the node, and cannot run a command inside an
-		// image guest: check the port instead, or drop the probe
-		if acc["vm_port"] == "" {
-			cv_note(acc, acc["what"], "exec probe "+json(ystrs(m, base, pr+".exec.command"))+" dropped: it would run inside the image VM, which colony cannot do, and the container has no port to check instead")
-			return r
+		// run inside the guest, over colony's exec channel (EPORT): the
+		// guest answers rc=N, so a hung app fails it as in Kubernetes
+		pk := "live"
+		if contains(pr, "readiness") {
+			pk = "ready"
+		} else if contains(pr, "startup") {
+			pk = "start"
 		}
-		cv_note(acc, acc["what"], "exec probe "+json(ystrs(m, base, pr+".exec.command"))+" replaced by a TCP check of port "+acc["vm_port"]+": colony cannot run commands inside an image VM")
-		// the relay holds a connection open only when the guest's app is
-		// listening (and closes it after 1.5 s otherwise): open past 1.7 s
-		// (curl's timeout, 28), or the app spoke first, means up
-		return []string{"sh", "-c", "o=$( { curl -s -m 1.7 telnet://127.0.0.1:" + port_expr + " </dev/null; printf ' rc=%s' $?; } | od -An -c | tr -d ' \\n' | tail -c 120); case $o in rc=28|?*rc=0|?*rc=28) exit 0;; esac; exit 1"}
+		xc := ""
+		for _, x := range ystrs(m, base, pr+".exec.command") {
+			xc = xc + " " + shq(x)
+		}
+		acc["xp_"+pk] = trim(xc)
+		return []string{"sh", "-c", "o=$(printf '" + pk + "\\n' | curl -s -m 1.9 telnet://127.0.0.1:$EPORT); case $o in *rc=0*) exit 0;; esac; exit 1"}
 	}
 	if yk(m, base, pr+".httpGet") == "map" {
 		path := yv(m, base, pr+".httpGet.path")
@@ -444,6 +447,16 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 			ft = 3
 		}
 		f = f + ",\"startup_timeout_ms\":" + str(per*ft*1000)
+	}
+	xps := []string{}
+	for _, pk := range []string{"live", "ready", "start"} {
+		if acc["xp_"+pk] != "" {
+			xps = append(xps, pk+"="+acc["xp_"+pk])
+			acc["xp_"+pk] = ""
+		}
+	}
+	if len(xps) > 0 {
+		f = f + ",\"exec_probes\":" + cv_strs(xps)
 	}
 	ns := []string{}
 	for _, k := range ykids(m, base, ps+".nodeSelector") {

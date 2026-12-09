@@ -372,7 +372,7 @@ func oci_init() (r) {
 		"# the links every container runtime provides (scripts readlink /dev/stdout)\n" +
 		"ln -sf /proc/self/fd /dev/fd; ln -sf /proc/self/fd/0 /dev/stdin; ln -sf /proc/self/fd/1 /dev/stdout; ln -sf /proc/self/fd/2 /dev/stderr\n" +
 		"mkdir -p /tmp /run && mount -t tmpfs tmp /tmp\nip link set lo up\n" +
-		"for w in $(cat /proc/cmdline); do\n  case \"$w\" in\n    colony.cmd=*) c=$(echo \"${w#colony.cmd=}\" | b64d) ;;\n    colony.rev=*) rev=${w#colony.rev=} ;;\n    colony.net=*) vnet=1 ;;\n  esac\ndone\n" +
+		"for w in $(cat /proc/cmdline); do\n  case \"$w\" in\n    colony.cmd=*) c=$(echo \"${w#colony.cmd=}\" | b64d) ;;\n    colony.rev=*) rev=${w#colony.rev=} ;;\n    colony.net=*) vnet=1 ;;\n    colony.exec=*) vexec=1; vnet=1 ;;\n  esac\ndone\n" +
 		"if [ -n \"${rev:-}${vnet:-}\" ]; then\n" +
 		"  i=0; while [ ! -e /sys/class/net/eth0 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done\n" +
 		"  ip link set eth0 up && ip addr add 10.77.0.2/24 dev eth0 && ip route add 192.0.2.0/24 via 10.77.0.1\n" +
@@ -380,6 +380,11 @@ func oci_init() (r) {
 		"if [ -n \"${rev:-}\" ]; then\n" +
 		"  # parked at the host; the app is dialled only on the host's go byte\n" +
 		"  for i in 1 2 3 4; do\n    ( hex=$(printf '%04X' \"$rev\")\n      while :; do\n        grep -qE \"^ *[0-9]+: [0-9A-F]+:$hex [0-9A-F]+:0000 0A\" /proc/net/tcp /proc/net/tcp6 2>/dev/null || { sleep 0.2; continue; }\n        nc 192.0.2.1 9000 -e sh -c \"dd bs=1 count=1 >/dev/null 2>&1 && exec nc 127.0.0.1 $rev\" 2>/dev/null || sleep 0.2\n      done ) &\n  done\nfi\n" +
+		"if [ -n \"${vexec:-}\" ]; then\n" +
+		"  # exec probes: the host sends a probe name, gets rc=N (1.5 s cap)\n" +
+		"  printf '%s\\n' 'read k; case $k in live|ready|start) ;; *) echo rc=2; exit;; esac; [ -f /.colony/probe.env ] || { echo rc=1; exit; }; . /.colony/probe.env; cd \"$(cat /.colony/probe.cwd)\" 2>/dev/null; timeout 1.5 /.colony/bin/sh /.colony/probe.$k >/dev/null 2>&1 </dev/null; echo rc=$?' > /.colony/execd\n" +
+		"  for i in 1 2; do ( while :; do nc 192.0.2.1 9001 -e /.colony/bin/sh /.colony/execd 2>/dev/null || sleep 0.2; done ) & done\n" +
+		"fi\n" +
 		"[ -f /.colony/cmd ] && c=$(cat /.colony/cmd)\n" +
 		"if [ -z \"${c:-}\" ]; then echo 'colony: could not read the pod command'; echo 'COLONY-EXIT 127'; reboot -f; fi\n" +
 		"for w in $(cat /proc/cmdline); do case \"$w\" in colony.vols=*) vols=${w#colony.vols=} ;; esac; done\n" +
@@ -669,6 +674,10 @@ func oci_command(p) (r) {
 		sc = sc + iun + "sync; "
 	}
 	sc = sc + mbind
+	if len(p.exec_probes) > 0 {
+		// exec probes run with the app's env and workdir (the guest's execd)
+		sc = sc + "(umask 077; export -p > /.colony/probe.env; pwd > /.colony/probe.cwd); "
+	}
 	return sc + "exec " + oci_as_user(p, "exec"+q)
 }
 
@@ -689,6 +698,10 @@ func oci_guest_initrd(p, inst, sc) (r) {
 	}
 	write_file(x+"/.colony/secrets.env", se)
 	write_file(x+"/.colony/cmd", sc)
+	for _, xp := range p.exec_probes {
+		pkn := split(xp, "=")[0]
+		write_file(x+"/.colony/probe."+pkn, oci_as_user(p, substr(xp, len(pkn)+1, len(xp))))
+	}
 	// service names: 192.0.2.N in the guest, carried by spore to the
 	// service's cluster IP on the node (vm_service_allows)
 	hs := "127.0.0.1 localhost\n::1 localhost\n"

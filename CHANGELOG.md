@@ -28,6 +28,9 @@
   scratch disk made anew at each start, not in guest RAM
   (`medium: Memory` stays tmpfs). Volumes were already disk images on the
   node. tests/initc-vm.sh (~25 s, needs KVM and Docker Hub).
+- Image VMs: exec probes run inside the guest, with the app's env,
+  workdir and user (a second relay: the guest's execd answers rc=N within
+  1.5 s); they used to become port checks, which a hung app passed.
 - Fix: the VM relay paired clients with guest connections opened long
   before, which the app (mariadb) had already dropped. The guest now dials
   its app only when a client arrives, and a probe of a VM port succeeds
