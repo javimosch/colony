@@ -8,9 +8,9 @@ K=${COLONY_SPIKE_KERNEL:-$HOME/.cache/colony-spike/x/boot/vmlinuz-6.8.0-151-gene
 I=${COLONY_NGINX_INITRD:-$HOME/.cache/colony-nginx/nginx-initrd.gz}
 export COLONY_SPORE=${COLONY_SPORE:-$HOME/ai/spore/build/spore}
 if [ ! -r "$K" ] || [ ! -r "$I" ] || [ ! -x "$COLONY_SPORE" ] || [ ! -w /dev/kvm ]; then echo "skipped: no kernel/initrd/spore/kvm"; echo PASS; exit 0; fi
-mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER; T=$COLONY_HOME
+rm -rf -- /tmp/colony-tests/spore-nginx; mkdir -p /tmp/colony-tests/spore-nginx; export COLONY_HOME=/tmp/colony-tests/spore-nginx; unset COLONY_SERVER; T=$COLONY_HOME
 export COLONY_PORT_BASE=$(( 34000 + $$ % 3000 * 4 )); SP=$("$(dirname "$0")/freeport")
-trap 'kill $AG 2>/dev/null; sleep 0.5; pkill -f "$T/run/" 2>/dev/null' EXIT
+trap 'kill $AG 2>/dev/null; sleep 0.5; pkill -f "$T/run/" 2>/dev/null; for v in $(pgrep -f "/tmp/colony-tests/spore-nginx/"); do kill $v 2>/dev/null; done; sleep 0.5; rm -rf -- /tmp/colony-tests/spore-nginx' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 printf '{"name":"ngx","runtime":"spore","kernel":"%s","initrd":"%s","mem":"256M","replicas":2,"net":"host","expose":%s,"guest_port":80,"probe_every_ms":500,"ready":["sh","-c","curl -sf -m 2 http://127.0.0.1:$PORT/healthz"],"cmd":["/usr/sbin/nginx","-c","/etc/nginx.conf","-g","daemon off;"]}' $K $I $SP > $T/n.json
 $C apply -f $T/n.json >/dev/null || ko "apply"

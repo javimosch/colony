@@ -9,9 +9,9 @@ set -u
 command -v helm >/dev/null || { echo "skip: no helm"; echo PASS; exit 0; }
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 CH=$(cd "$(dirname "$0")" && pwd)/helm/hello
-mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER
+rm -rf -- /tmp/colony-tests/helm; mkdir -p /tmp/colony-tests/helm; T=/tmp/colony-tests/helm; unset COLONY_SERVER
 PIDS=""
-trap 'kill $PIDS 2>/dev/null' EXIT
+trap 'kill $PIDS 2>/dev/null; for v in $(pgrep -f "/tmp/colony-tests/helm/"); do kill $v 2>/dev/null; done; sleep 0.5; rm -rf -- /tmp/colony-tests/helm' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { i=0; while [ $i -lt 75 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
 PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=hm-$$ COLONY_SERVER=http://127.0.0.1:$PORT

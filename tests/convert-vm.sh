@@ -17,6 +17,7 @@ q "p['files']" | grep -q "'/secrets/password=secret:sec-password'" && q "p['file
 [ "$(q "p['volumes'], p.get('volume_mib'), 'volume_sizes' in p")" = "(['data/db:/var/lib/db'], 2048, False)" ] && ok "volume subPath kept, claim size -> volume_mib" || ko "volumes: $(q "p.get('volumes'), p.get('volume_mib')")"
 [ "$(q "p.get('run_as_user'), p.get('run_as_group'), p.get('fs_group')")" = "(1001, 1001, 1001)" ] && ok "securityContext: container runAsUser wins over the pod's, fsGroup from the pod" || ko "security: $(q p)"
 q "p['probe'][2]" | grep -q "telnet://127.0.0.1:\$EPORT" && [ "$(q "p['exec_probes']")" = "[\"live='/health.sh'\"]" ] && ok "exec probe runs in the guest (exec channel)" || ko "probe: $(q "p.get('probe')")"
+[ "$(q "p.get('probe_delay_ms')")" = 30000 ] && ok "liveness initialDelaySeconds kept" || ko "delay: $(q "p.get('probe_delay_ms')")"
 O2=$($C convert -f $FX 2>/dev/null)
 echo "$O2" | grep -q "initContainers dropped" && ! echo "$O2" | grep -q '"empties"' && ok "without --kernel: jail pod, initContainers dropped with a note" || ko "no kernel"
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

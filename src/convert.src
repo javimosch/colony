@@ -430,6 +430,9 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		if yv(m, base, c0+".livenessProbe.periodSeconds") != "" {
 			f = f + ",\"probe_every_ms\":" + str(parse_int(yv(m, base, c0+".livenessProbe.periodSeconds"))*1000)
 		}
+		if parse_int(yv(m, base, c0+".livenessProbe.initialDelaySeconds")) > 0 {
+			f = f + ",\"probe_delay_ms\":" + str(parse_int(yv(m, base, c0+".livenessProbe.initialDelaySeconds"))*1000)
+		}
 		if yv(m, base, c0+".livenessProbe.failureThreshold") != "" {
 			f = f + ",\"probe_fails\":" + str(parse_int(yv(m, base, c0+".livenessProbe.failureThreshold")))
 		}

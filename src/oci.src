@@ -358,7 +358,14 @@ func oci_flatten_script() (r) {
 		"cp /out/init.sh $r/init; chmod 755 $r/init\n" +
 		"du -sk $r | cut -f1 > /out/root.kib\n" +
 		"(cd $r && find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -1) > /out/initrd.gz.part\n" +
-		"mv /out/initrd.gz.part /out/initrd.gz\n"
+		"mv /out/initrd.gz.part /out/initrd.gz\n" +
+		"# the root as an ext4 disk (each VM boots its own sparse copy, so it\n" +
+		"# is not unpacked into guest RAM), and the small archive that boots it\n" +
+		"sz=$(( $(cat /out/root.kib) * 5 / 4 / 1024 + 64 ))\n" +
+		"rm -f /out/root.img /out/boot.gz\n" +
+		"if mke2fs -q -t ext4 -m 0 -d $r -E root_owner=0:0 /out/root.img.part ${sz}M 2>/out/root.err; then mv /out/root.img.part /out/root.img; else rm -f /out/root.img.part; echo 'note: no root disk (guest RAM root)'; fi\n" +
+		"(cd $r && find ./init ./.colony ./proc ./sys ./dev ./tmp ./run | cpio -o -H newc -R 0:0 2>/dev/null | gzip -1) > /out/boot.gz.part\n" +
+		"mv /out/boot.gz.part /out/boot.gz\n"
 }
 
 // the guest init for image roots: colony's busybox lives in /.colony/bin so
@@ -369,6 +376,20 @@ func oci_init() (r) {
 		"# base64 -d, or awk when this busybox was built without base64\n" +
 		"b64d() { if command -v base64 >/dev/null; then base64 -d; else awk 'BEGIN{b=\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\"; for(i=0;i<64;i++) v[substr(b,i+1,1)]=i; p[0]=1; for(i=1;i<9;i++) p[i]=p[i-1]*2} {s=s $0} END{n=0; x=0; for(i=1;i<=length(s);i++){c=substr(s,i,1); if(c==\"=\") break; if(!(c in v)) continue; x=x*64+v[c]; n+=6; if(n>=8){n-=8; k=int(x/p[n]); printf \"%c\", k; x-=k*p[n]}}}'; fi; }\n" +
 		"mount -t proc proc /proc\nmount -t sysfs sys /sys\nmount -t devtmpfs dev /dev 2>/dev/null\n" +
+		"# stage 1 (colony.root=N): the image root is disk N, this VM's own copy\n" +
+		"# of the image's ext4 root; the boot archive's files (colony's and the\n" +
+		"# per-run ones) are copied over it, then switch_root runs this init again\n" +
+		"rootd=''\n" +
+		"for w in $(cat /proc/cmdline); do case \"$w\" in colony.root=*) rootd=${w#colony.root=} ;; esac; done\n" +
+		"if [ -n \"$rootd\" ] && [ -z \"${COLONY_ROOTED:-}\" ]; then\n" +
+		"  mkdir -p /.colony/nr\n" +
+		"  mount -t ext4 -o barrier=0 /dev/vd$(echo abcd | cut -c$((rootd + 1))) /.colony/nr || { echo 'colony: cannot mount the image root disk'; echo 'COLONY-EXIT 125'; reboot -f; }\n" +
+		"  for f in $(ls -A /); do case $f in proc|sys|dev|.colony) ;; *) cp -a /$f /.colony/nr/ ;; esac; done\n" +
+		"  mkdir -p /.colony/nr/.colony\n" +
+		"  for f in $(ls -A /.colony); do case $f in nr) ;; *) cp -a /.colony/$f /.colony/nr/.colony/ 2>/dev/null ;; esac; done\n" +
+		"  umount /proc /sys 2>/dev/null; umount /dev 2>/dev/null\n" +
+		"  COLONY_ROOTED=1 exec switch_root /.colony/nr /init\n" +
+		"fi\n" +
 		"# the links every container runtime provides (scripts readlink /dev/stdout)\n" +
 		"ln -sf /proc/self/fd /dev/fd; ln -sf /proc/self/fd/0 /dev/stdin; ln -sf /proc/self/fd/1 /dev/stdout; ln -sf /proc/self/fd/2 /dev/stderr\n" +
 		"mkdir -p /tmp /run && mount -t tmpfs tmp /tmp\nip link set lo up\n" +
@@ -614,6 +635,11 @@ func oci_command(p) (r) {
 			}
 		}
 	}
+	if vm_empty_on_disk(p) {
+		// a scratch disk made anew at every start: no flushes (each is an
+		// fdatasync on the node, and a busy app made its stop take minutes)
+		sc = sc + "mount -o remount,barrier=0 /.colony/empty 2>/dev/null; "
+	}
 	for _, ev := range evols {
 		if !contains_str(edone, ev) {
 			edone = append(edone, ev)
@@ -689,6 +715,9 @@ func oci_command(p) (r) {
 // (postgres: dozens of variables) is too long for the kernel command line
 func oci_guest_initrd(p, inst, sc) (r) {
 	base := oci_dir(p.oci) + "/initrd.gz"
+	if vm_rooted(p) {
+		base = oci_dir(p.oci) + "/boot.gz"
+	}
 	x := runf(inst, "guest")
 	clear_tree(x)
 	system("umask 077 && mkdir -p " + shq(x+"/.colony"))

@@ -11,6 +11,7 @@ type Pod struct {
 	probe []string
 	probe_every_ms int
 	probe_fails int
+	probe_delay_ms int
 	expose int
 	binds []string
 	image string
@@ -230,7 +231,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p) + oci_gen(p) + startup_gen(p) + cpu_gen(p) + "|e" + json(p.empties) + json(p.init) + json(p.init_images) + json(p.init_mounts) + json(p.empty_memory) + json(p.exec_probes) + "|u" + str(p.run_as_user) + ":" + str(p.run_as_group) + ":" + str(p.fs_group))))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p) + oci_gen(p) + startup_gen(p) + cpu_gen(p) + "|e" + json(p.empties) + json(p.init) + json(p.init_images) + json(p.init_mounts) + json(p.empty_memory) + json(p.exec_probes) + delay_gen(p) + "|u" + str(p.run_as_user) + ":" + str(p.run_as_group) + ":" + str(p.fs_group))))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -601,6 +602,7 @@ func read_int(path) (r) {
 }
 
 func start(p, inst) (r) {
+	write_file(runf(inst, "t0"), str(now_ms()))
 	remove(runf(inst, "status"))
 	remove(runf(inst, "started"))
 	remove(runf(inst, "slast"))
@@ -788,6 +790,10 @@ func port_free(p) (r) {
 // The probe runs on the node (outside the jail), bounded to 2 s.
 func probe_failed(p, inst, now) (r) {
 	if now-read_int(runf(inst, "plast")) < p.probe_every_ms {
+		return false
+	}
+	// initialDelaySeconds: no liveness verdict while the app starts up
+	if p.probe_delay_ms > 0 && now-read_int(runf(inst, "t0")) < p.probe_delay_ms {
 		return false
 	}
 	write_file(runf(inst, "plast"), str(now))
@@ -1732,6 +1738,17 @@ func start_spore(p, inst) (r) {
 			}
 			disks = append(disks, ei)
 		}
+		if vm_rooted(p) {
+			// last: this VM's own copy of the image root (sparse: a fresh root
+			// at every start, as a container's writable layer)
+			ri := runf(inst, "root.img")
+			remove(ri)
+			code, _, _ := exec("umask 077 && cp --sparse=always " + shq(oci_dir(p.oci)+"/root.img") + " " + shq(ri))
+			if code != 0 {
+				return -1
+			}
+			disks = append(disks, ri)
+		}
 		disk = join(disks, "\n")
 	} else {
 		for _, e := range p.env {
@@ -1758,6 +1775,10 @@ func start_spore(p, inst) (r) {
 		kib := read_int(oci_dir(p.oci) + "/root.kib")
 		if kib <= 0 {
 			kib = file_size(initrd) * 4 / 1024
+		}
+		if vm_rooted(p) {
+			// the root is on a disk: only the boot archive is in RAM
+			kib = 0
 		}
 		ram = ram + kib*2/1024 + file_size(initrd)/1048576 + 64
 		// initContainer images unpacked beside the app's
@@ -1808,6 +1829,12 @@ func start_spore(p, inst) (r) {
 		names := vm_disk_names(p, inst)
 		for di, dpath := range split(disk, "\n") {
 			cl = cl + " virtio_mmio.device=" + mmio[di]
+			if dpath == runf(inst, "root.img") {
+				// the image root (stage 1 of the guest init)
+				net = net + " --disk " + shq(dpath)
+				cl = cl + " colony.root=" + str(di)
+				continue
+			}
 			if di >= len(names) {
 				// the emptyDir scratch disk
 				net = net + " --disk " + shq(dpath)
@@ -1975,6 +2002,27 @@ func vm_empty_vols(p) (r) {
 }
 
 // some emptyDir lives on disk (not medium Memory)
+// only pods with a liveness delay change generation (no rollout on upgrade)
+func delay_gen(p) (r) {
+	if p.probe_delay_ms > 0 {
+		return "|d" + str(p.probe_delay_ms)
+	}
+	return ""
+}
+
+// the image root boots from a copy of its ext4 disk, not guest RAM, when the
+// image has one and the volumes and emptyDir disk leave a slot
+func vm_rooted(p) (r) {
+	if p.oci == "" || file_size(oci_dir(p.oci)+"/root.img") <= 0 || file_size(oci_dir(p.oci)+"/boot.gz") <= 0 {
+		return false
+	}
+	n := len(vm_disk_names(p, "")) + 1
+	if vm_empty_on_disk(p) {
+		n = n + 1
+	}
+	return n <= 4 && (n == 1 || spore_multi_disk())
+}
+
 func vm_empty_on_disk(p) (r) {
 	for _, v := range vm_empty_vols(p) {
 		if !contains_str(p.empty_memory, v) {

@@ -12,9 +12,9 @@ C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 K=${COLONY_SPIKE_KERNEL:-$HOME/.cache/colony-spike/x/boot/vmlinuz-6.8.0-151-generic}
 export COLONY_SPORE=${COLONY_SPORE:-$HOME/ai/spore/build/spore}
 if ! command -v helm >/dev/null || ! command -v psql >/dev/null || [ ! -r "$K" ] || [ ! -x "$COLONY_SPORE" ] || [ ! -w /dev/kvm ] || ! curl -s -m 5 -o /dev/null https://registry-1.docker.io/v2/; then echo "skipped: no helm/psql/kernel/spore/kvm/Docker Hub"; echo PASS; exit 0; fi
-mkdir -p /tmp/colony-tests; T=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER
+rm -rf -- /tmp/colony-tests/helm-vm; mkdir -p /tmp/colony-tests/helm-vm; T=/tmp/colony-tests/helm-vm; unset COLONY_SERVER
 PIDS=""
-trap 'kill $PIDS 2>/dev/null' EXIT
+trap 'kill $PIDS 2>/dev/null; for v in $(pgrep -f "/tmp/colony-tests/helm-vm/"); do kill $v 2>/dev/null; done; sleep 0.5; rm -rf -- /tmp/colony-tests/helm-vm' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { n=$2; i=0; while [ $i -lt $n ]; do eval "$1" && return 0; sleep 1; i=$((i+1)); done; return 1; }
 PORT=$("$(dirname "$0")/freeport"); export COLONY_TOKEN=hv-$$ COLONY_SERVER=http://127.0.0.1:$PORT

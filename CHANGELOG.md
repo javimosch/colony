@@ -31,6 +31,14 @@
 - Image VMs: exec probes run inside the guest, with the app's env,
   workdir and user (a second relay: the guest's execd answers rc=N within
   1.5 s); they used to become port checks, which a hung app passed.
+- Image VMs: the image root is an ext4 disk built once at pull time
+  (root.img); each VM boots its own sparse copy, fresh at every start, so
+  the unpacked image no longer takes guest RAM (one disk slot; images
+  pulled earlier are re-flattened once; with no slot left the RAM root is
+  used). The root copy and the emptyDir disk mount without write barriers
+  (each flush was an fdatasync on the node: a busy app's stop took minutes).
+- Liveness probes honour initialDelaySeconds (Bitnami postgres was killed
+  mid-initialisation once its exec probe really ran).
 - Fix: the VM relay paired clients with guest connections opened long
   before, which the app (mariadb) had already dropped. The guest now dials
   its app only when a client arrives, and a probe of a VM port succeeds

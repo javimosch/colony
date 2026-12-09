@@ -224,8 +224,8 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   projected Secret/ConfigMap volumes and single-file subPath mounts, and lets
   VMs reach Services by name (spore carries each to its cluster IP). In a VM, mounts keep the
   chart's paths, ConfigMap `defaultMode`/`mode` execute bits apply, emptyDirs
-  are on a scratch disk, guest RAM is the memory limit plus room for the
-  unpacked image. Exec probes run inside the VM (over a second relay channel), with the container's env, user and a 1.5 s cap, so a liveness probe catches a hung app.
+  are on a scratch disk and the image root is a disk too (a fresh copy per
+  start), so guest RAM is just the memory limit. Exec probes run inside the VM (over a second relay channel), with the container's env, user and a 1.5 s cap, so a liveness probe catches a hung app.
   Without `COLONY_VM_KERNEL`, a container's command runs on the
   node's own binaries, and a container with no command is refused with an
   error naming it and its image.

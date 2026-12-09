@@ -9,10 +9,10 @@ C=$(cd "$(dirname "$0")/.." && pwd)/build/colony; TD=$(cd "$(dirname "$0")" && p
 K=${COLONY_SPIKE_KERNEL:-$HOME/.cache/colony-spike/x/boot/vmlinuz-6.8.0-151-generic}
 export COLONY_SPORE=${COLONY_SPORE:-$HOME/ai/spore/build/spore}
 if [ ! -r "$K" ] || [ ! -x "$COLONY_SPORE" ] || [ ! -w /dev/kvm ] || ! command -v python3 >/dev/null || ! command -v cpio >/dev/null; then echo "skipped: no kernel/spore/kvm/python3/cpio"; echo PASS; exit 0; fi
-mkdir -p /tmp/colony-tests; export COLONY_HOME=$(mktemp -d /tmp/colony-tests/XXXXXX); unset COLONY_SERVER; T=$COLONY_HOME
+rm -rf -- /tmp/colony-tests/oci; mkdir -p /tmp/colony-tests/oci; export COLONY_HOME=/tmp/colony-tests/oci; unset COLONY_SERVER; T=$COLONY_HOME
 RP=$("$(dirname "$0")/freeport")
 python3 $TD/fake-registry.py $RP & RG=$!
-trap 'kill $AG $RG 2>/dev/null' EXIT
+trap 'kill $AG $RG 2>/dev/null; for v in $(pgrep -f "/tmp/colony-tests/oci/"); do kill $v 2>/dev/null; done; sleep 0.5; rm -rf -- /tmp/colony-tests/oci' EXIT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { i=0; while [ $i -lt 120 ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
 st() { $C get | grep -o "\"name\":\"$1\"[^}]*"; }
