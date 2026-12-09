@@ -39,6 +39,12 @@
   (each flush was an fdatasync on the node: a busy app's stop took minutes).
 - Liveness probes honour initialDelaySeconds (Bitnami postgres was killed
   mid-initialisation once its exec probe really ran).
+- Kubernetes API: Role, RoleBinding, ClusterRole and ClusterRoleBinding
+  (rbac.authorization.k8s.io/v1, cluster-wide ones included; names may have
+  dots and colons), stored and served, not enforced; a namespace-scoped
+  token gets 403 on the cluster-wide ones. Charts that ship RBAC install.
+- Fix: a stopped pod's VM disk copies (root.img, empty.img), exec relay
+  port and start time are removed with the rest of its instance files.
 - Fix: the VM relay paired clients with guest connections opened long
   before, which the app (mariadb) had already dropped. The guest now dials
   its app only when a client arrives, and a probe of a VM port succeeds

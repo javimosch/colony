@@ -366,13 +366,16 @@ func kube_handle(req, scoped) (r) {
 		return ok_json("{\"kind\":\"APIVersions\",\"versions\":[\"v1\"],\"serverAddressByClientCIDRs\":[{\"clientCIDR\":\"0.0.0.0/0\",\"serverAddress\":\"\"}]}")
 	}
 	if pth == "/apis" {
-		return ok_json("{\"kind\":\"APIGroupList\",\"apiVersion\":\"v1\",\"groups\":[{\"name\":\"apps\",\"versions\":[{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}},{\"name\":\"batch\",\"versions\":[{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}},{\"name\":\"policy\",\"versions\":[{\"groupVersion\":\"policy/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"policy/v1\",\"version\":\"v1\"}},{\"name\":\"networking.k8s.io\",\"versions\":[{\"groupVersion\":\"networking.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"networking.k8s.io/v1\",\"version\":\"v1\"}}]}")
+		return ok_json("{\"kind\":\"APIGroupList\",\"apiVersion\":\"v1\",\"groups\":[{\"name\":\"apps\",\"versions\":[{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"apps/v1\",\"version\":\"v1\"}},{\"name\":\"batch\",\"versions\":[{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"batch/v1\",\"version\":\"v1\"}},{\"name\":\"policy\",\"versions\":[{\"groupVersion\":\"policy/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"policy/v1\",\"version\":\"v1\"}},{\"name\":\"rbac.authorization.k8s.io\",\"versions\":[{\"groupVersion\":\"rbac.authorization.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"rbac.authorization.k8s.io/v1\",\"version\":\"v1\"}},{\"name\":\"networking.k8s.io\",\"versions\":[{\"groupVersion\":\"networking.k8s.io/v1\",\"version\":\"v1\"}],\"preferredVersion\":{\"groupVersion\":\"networking.k8s.io/v1\",\"version\":\"v1\"}}]}")
 	}
 	if pth == "/apis/apps/v1" {
 		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"apps/v1\",\"resources\":[" + kube_wres("deployments", "Deployment", "deploy") + "," + kube_wres("statefulsets", "StatefulSet", "sts") + "," + kube_wres("daemonsets", "DaemonSet", "ds") + "," + kube_res("replicasets", "ReplicaSet", "rs", true) + "]}")
 	}
 	if pth == "/apis/policy/v1" {
 		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"policy/v1\",\"resources\":[" + kube_wres("poddisruptionbudgets", "PodDisruptionBudget", "pdb") + "]}")
+	}
+	if pth == "/apis/rbac.authorization.k8s.io/v1" {
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"rbac.authorization.k8s.io/v1\",\"resources\":[" + kube_wres("roles", "Role", "") + "," + kube_wres("rolebindings", "RoleBinding", "") + "," + kube_cres("clusterroles", "ClusterRole") + "," + kube_cres("clusterrolebindings", "ClusterRoleBinding") + "]}")
 	}
 	if pth == "/apis/networking.k8s.io/v1" {
 		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"networking.k8s.io/v1\",\"resources\":[" + kube_wres("networkpolicies", "NetworkPolicy", "netpol") + "," + kube_wres("ingresses", "Ingress", "ing") + "]}")
@@ -650,6 +653,20 @@ func kube_kind(group, res) (r) {
 	if group == "networking.k8s.io" && res == "networkpolicies" {
 		return "NetworkPolicy"
 	}
+	if group == "rbac.authorization.k8s.io" {
+		if res == "roles" {
+			return "Role"
+		}
+		if res == "rolebindings" {
+			return "RoleBinding"
+		}
+		if res == "clusterroles" {
+			return "ClusterRole"
+		}
+		if res == "clusterrolebindings" {
+			return "ClusterRoleBinding"
+		}
+	}
 	if group == "batch" && res == "jobs" {
 		return "Job"
 	}
@@ -657,6 +674,10 @@ func kube_kind(group, res) (r) {
 		return "CronJob"
 	}
 	return ""
+}
+
+func kube_cres(name, kind) (r) {
+	return "{\"name\":\"" + name + "\",\"singularName\":\"" + to_lower(kind) + "\",\"namespaced\":false,\"kind\":\"" + kind + "\",\"verbs\":[\"create\",\"delete\",\"get\",\"list\",\"patch\",\"update\"]}"
 }
 
 func kube_wres(name, kind, short) (r) {
@@ -800,7 +821,7 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 	if scoped != "" && ns != scoped {
 		return kube_status(403, "Forbidden", "this token sees only namespace "+scoped)
 	}
-	if ns != "" && !valid_name(ns) || name != "" && !kube_name_ok(res, name) {
+	if ns != "" && ns != "_" && !valid_name(ns) || name != "" && !kube_name_ok(res, name) {
 		return kube_status(400, "Bad Request", "bad namespace or name")
 	}
 	if req.method == "GET" && name == "" && kube_watching(req) {
@@ -899,7 +920,7 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 	if req.method == "PUT" && !exists {
 		return kube_status(404, "Not Found", res+" \""+name+"\" not found")
 	}
-	if ns != "default" {
+	if ns != "default" && ns != "_" {
 		obj = kube_meta_add(obj, "namespace", ns)
 	}
 	if exists {
@@ -936,8 +957,17 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 
 // kinds colony keeps and serves back but does not act on (not enforced):
 // ServiceAccounts, PodDisruptionBudgets, NetworkPolicies
+// RBAC objects are stored, not enforced (colony's tokens carry fixed roles)
+func kube_rbac(res) (r) {
+	return res == "roles" || res == "rolebindings" || res == "clusterroles" || res == "clusterrolebindings"
+}
+
+func kube_cluster_scoped(res) (r) {
+	return res == "clusterroles" || res == "clusterrolebindings"
+}
+
 func kube_stored_only(res) (r) {
-	return res == "serviceaccounts" || res == "poddisruptionbudgets" || res == "networkpolicies"
+	return res == "serviceaccounts" || res == "poddisruptionbudgets" || res == "networkpolicies" || kube_rbac(res)
 }
 
 // a Kubernetes object name colony accepts for this resource: its own names,
@@ -946,14 +976,14 @@ func kube_name_ok(res, n) (r) {
 	if valid_name(n) {
 		return true
 	}
-	if res != "configmaps" && res != "secrets" && res != "serviceaccounts" {
+	if res != "configmaps" && res != "secrets" && res != "serviceaccounts" && res != "poddisruptionbudgets" && res != "networkpolicies" && !kube_rbac(res) {
 		return false
 	}
 	if len(n) == 0 || len(n) > 253 || has_prefix(n, ".") || has_suffix(n, ".") || contains(n, "..") {
 		return false
 	}
 	for _, c := range split(n, "") {
-		if !contains("abcdefghijklmnopqrstuvwxyz0123456789-.", c) {
+		if !contains("abcdefghijklmnopqrstuvwxyz0123456789-.", c) && !(c == ":" && kube_rbac(res)) {
 			return false
 		}
 	}
@@ -1057,6 +1087,9 @@ func kube_write_route(req, scoped, pth) (r) {
 	} else if index(pth, "/apis/policy/v1/") == 0 {
 		group = "policy"
 		rest = substr(pth, 16, len(pth))
+	} else if index(pth, "/apis/rbac.authorization.k8s.io/v1/") == 0 {
+		group = "rbac.authorization.k8s.io"
+		rest = substr(pth, 35, len(pth))
 	} else if index(pth, "/apis/networking.k8s.io/v1/") == 0 {
 		group = "networking.k8s.io"
 		rest = substr(pth, 27, len(pth))
@@ -1079,6 +1112,17 @@ func kube_write_route(req, scoped, pth) (r) {
 	}
 	if parts[0] == "namespaces" && len(parts) >= 3 && len(parts) <= 4 && kube_kind(group, parts[2]) != "" {
 		return kube_objects(group, parts[2], parts[1], req, scoped, rest)
+	}
+	if (len(parts) == 1 || len(parts) == 2) && kube_cluster_scoped(parts[0]) && kube_kind(group, parts[0]) != "" {
+		if scoped != "" {
+			return kube_status(403, "Forbidden", "this token sees only namespace "+scoped)
+		}
+		// cluster-scoped: stored under the pseudo-namespace "_"
+		np := "namespaces/_/" + parts[0]
+		if len(parts) == 2 {
+			np = np + "/" + parts[1]
+		}
+		return kube_objects(group, parts[0], "_", req, scoped, np)
 	}
 	if len(parts) == 1 && kube_kind(group, parts[0]) != "" && req.method == "GET" {
 		if scoped != "" {
