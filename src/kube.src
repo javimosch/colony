@@ -375,13 +375,13 @@ func kube_handle(req, scoped) (r) {
 		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"policy/v1\",\"resources\":[" + kube_wres("poddisruptionbudgets", "PodDisruptionBudget", "pdb") + "]}")
 	}
 	if pth == "/apis/networking.k8s.io/v1" {
-		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"networking.k8s.io/v1\",\"resources\":[" + kube_wres("networkpolicies", "NetworkPolicy", "netpol") + "]}")
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"networking.k8s.io/v1\",\"resources\":[" + kube_wres("networkpolicies", "NetworkPolicy", "netpol") + "," + kube_wres("ingresses", "Ingress", "ing") + "]}")
 	}
 	if pth == "/apis/batch/v1" {
 		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"batch/v1\",\"resources\":[" + kube_wres("jobs", "Job", "job") + "," + kube_wres("cronjobs", "CronJob", "cj") + "]}")
 	}
 	if pth == "/api/v1" {
-		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"v1\",\"resources\":[" + kube_res("pods", "Pod", "po", true) + "," + kube_res("nodes", "Node", "no", false) + "," + kube_res("namespaces", "Namespace", "ns", false) + "," + kube_res("events", "Event", "ev", true) + "," + kube_wres("configmaps", "ConfigMap", "cm") + "," + kube_wres("secrets", "Secret", "secret") + "," + kube_wres("services", "Service", "svc") + "," + kube_wres("serviceaccounts", "ServiceAccount", "sa") + "]}")
+		return ok_json("{\"kind\":\"APIResourceList\",\"groupVersion\":\"v1\",\"resources\":[" + kube_res("pods", "Pod", "po", true) + "," + kube_res("nodes", "Node", "no", false) + "," + kube_res("namespaces", "Namespace", "ns", false) + "," + kube_res("events", "Event", "ev", true) + "," + kube_wres("configmaps", "ConfigMap", "cm") + "," + kube_wres("secrets", "Secret", "secret") + "," + kube_wres("services", "Service", "svc") + "," + kube_wres("serviceaccounts", "ServiceAccount", "sa") + "," + kube_wres("persistentvolumeclaims", "PersistentVolumeClaim", "pvc") + "]}")
 	}
 	if index(pth, "/api/v1/") != 0 {
 		if index(pth, "/apis/") == 0 {
@@ -626,6 +626,12 @@ func kube_kind(group, res) (r) {
 	if group == "" && res == "services" {
 		return "Service"
 	}
+	if group == "" && res == "persistentvolumeclaims" {
+		return "PersistentVolumeClaim"
+	}
+	if group == "networking.k8s.io" && res == "ingresses" {
+		return "Ingress"
+	}
 	if group == "" && res == "serviceaccounts" {
 		return "ServiceAccount"
 	}
@@ -727,7 +733,7 @@ func kube_apply(req, obj, del) (r) {
 		for _, f := range sort(list_dir(sdir() + "/kobj")) {
 			// only what colony converts: helm's release Secrets (dotted names,
 			// hundreds of kB) are kept as sent and never referenced by pods
-			if (has_prefix(f, "configmaps."+ns+".") || has_prefix(f, "secrets."+ns+".") || has_prefix(f, "services."+ns+".")) && valid_name(substr(f, index(f, ns+".")+len(ns)+1, len(f)-5)) {
+			if (has_prefix(f, "configmaps."+ns+".") || has_prefix(f, "secrets."+ns+".") || has_prefix(f, "services."+ns+".") || has_prefix(f, "ingresses."+ns+".") || has_prefix(f, "persistentvolumeclaims."+ns+".")) && valid_name(substr(f, index(f, ns+".")+len(ns)+1, len(f)-5)) {
 				all = all + "---\n" + json_to_yaml(read_file(sdir()+"/kobj/"+f))
 			}
 		}
@@ -853,7 +859,7 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 			}
 		}
 		remove(f)
-		if res == "services" {
+		if res == "services" || res == "ingresses" || res == "persistentvolumeclaims" {
 			kube_reapply(req, ns)
 		}
 		if res == "deployments" {
@@ -919,7 +925,7 @@ func kube_objects(group, res, ns, req, scoped, path) (r) {
 	}
 	mkdir(sdir() + "/kobj")
 	durable_write(f, obj)
-	if res == "services" {
+	if res == "services" || res == "ingresses" || res == "persistentvolumeclaims" {
 		kube_reapply(req, ns)
 	}
 	if req.method == "POST" || !exists {

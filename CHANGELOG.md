@@ -13,6 +13,19 @@
   command is refused with a per-container error.
 - PodDisruptionBudget (policy/v1) and NetworkPolicy (networking.k8s.io/v1),
   stored only.
+- PersistentVolumeClaim and Ingress in the API. The Bitnami postgresql and
+  wordpress (+ mariadb) charts run (tests/helm-vm.sh, ~5 min).
+- Image VMs: same-image initContainers; emptyDirs shared across subPaths
+  and containers (tmpfs, empty as in Kubernetes); runAsUser, runAsGroup and
+  fsGroup; projected volumes; single-file subPath mounts; volume subPaths;
+  claim template sizes; /dev/shm; /dev/stdout links; app output through a
+  pipe a non-root app can reopen; Service names reachable from a VM; the
+  command in the initrd instead of the kernel command line (postgres's env
+  was too long); guest RAM sized from the unpacked image.
+- Fix: the VM relay paired clients with guest connections opened long
+  before, which the app (mariadb) had already dropped. The guest now dials
+  its app only when a client arrives, and a probe of a VM port succeeds
+  only while the app listens (it used to pass on the relay alone).
 - ConfigMap/Secret volume `defaultMode` and item `mode` execute bits.
 - YAML double-quoted `\uXXXX` escapes (helm's JSON writes `&` as `\u0026`).
 - Fix: a workload write converted helm's release Secrets too (215 kB of

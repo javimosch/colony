@@ -143,7 +143,10 @@ func cv_probe(m, base, pr, port_expr, acc) (r) {
 			return r
 		}
 		cv_note(acc, acc["what"], "exec probe "+json(ystrs(m, base, pr+".exec.command"))+" replaced by a TCP check of port "+acc["vm_port"]+": colony cannot run commands inside an image VM")
-		return []string{"sh", "-c", "curl -s -m 1 -o /dev/null telnet://127.0.0.1:" + port_expr + " </dev/null; [ $? -ne 7 ]"}
+		// the relay holds a connection open only when the guest's app is
+		// listening (and closes it after 1.5 s otherwise): open past 1.7 s
+		// (curl's timeout, 28), or the app spoke first, means up
+		return []string{"sh", "-c", "o=$( { curl -s -m 1.7 telnet://127.0.0.1:" + port_expr + " </dev/null; printf ' rc=%s' $?; } | od -An -c | tr -d ' \\n' | tail -c 120); case $o in rc=28|?*rc=0|?*rc=28) exit 0;; esac; exit 1"}
 	}
 	if yk(m, base, pr+".httpGet") == "map" {
 		path := yv(m, base, pr+".httpGet.path")
@@ -191,8 +194,8 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 			cv_note(acc, what, "container "+yv(m, base, ps+".containers."+cn+".name")+" dropped: colony runs one process per pod, make it its own pod")
 		}
 	}
-	if len(ykids(m, base, ps+".initContainers")) > 0 {
-		cv_note(acc, what, "initContainers dropped: run them as a job (kind job) before applying")
+	if len(ykids(m, base, ps+".initContainers")) > 0 && !(yv(m, base, c0+".image") != "" && acc["kernel"] != "") {
+		cv_note(acc, what, "initContainers dropped: run them as a job (kind job) before applying, or run the pod as an image VM (--kernel / COLONY_VM_KERNEL)")
 	}
 	cmd := ystrs(m, base, c0+".command")
 	for _, a := range ystrs(m, base, c0+".args") {
@@ -219,6 +222,20 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 		}
 	}
 	f = f + ",\"cmd\":" + cv_strs(cmd) + ",\"net\":\"host\""
+	// securityContext: the container's own settings win over the pod's
+	for _, sk := range []string{"runAsUser", "runAsGroup", "fsGroup"} {
+		sv := yv(m, base, c0+".securityContext."+sk)
+		if sv == "" || sk == "fsGroup" {
+			sv = yv(m, base, ps+".securityContext."+sk)
+		}
+		if sv != "" && str(parse_int(sv)) == sv {
+			if vm {
+				f = f + ",\"" + replace(replace(replace(sk, "runAsUser", "run_as_user"), "runAsGroup", "run_as_group"), "fsGroup", "fs_group") + "\":" + sv
+			} else if sk == "runAsUser" && sv != "0" {
+				cv_note(acc, what, "securityContext.runAsUser "+sv+" ignored: a jail runs as the node user (it applies in an image VM)")
+			}
+		}
+	}
 	reps := 1
 	if kind == "Deployment" || kind == "StatefulSet" || kind == "ReplicaSet" {
 		if yv(m, base, "spec.replicas") != "" {
@@ -529,6 +546,7 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	files := []string{}
 	xfiles := []string{}
 	scratch := []string{}
+	empties := []string{}
 	vsizes := []string{}
 	vct := ""
 	for _, vi := range ykids(m, base, "spec.volumeClaimTemplates") {
@@ -562,6 +580,12 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 			if kind == "StatefulSet" {
 				// colony names it vn-<instance>: data-web-0, as Kubernetes does
 				vols = append(vols, k_name(vn)+vsub+":"+cv_top(mpath, vn, what, acc)+mode)
+				for _, vi := range ykids(m, base, "spec.volumeClaimTemplates") {
+					vq := yv(m, base, "spec.volumeClaimTemplates."+vi+".spec.resources.requests.storage")
+					if yv(m, base, "spec.volumeClaimTemplates."+vi+".metadata.name") == vn && vq != "" && !contains(join(vsizes, ","), k_name(vn)+"=") {
+						vsizes = append(vsizes, k_name(vn)+"="+replace(replace(replace(vq, "Gi", "G"), "Mi", "M"), "Ti", "T"))
+					}
+				}
 			} else {
 				vols = append(vols, k_name(name+"-"+vn)+vsub+":"+cv_top(mpath, vn, what, acc)+mode)
 			}
@@ -592,7 +616,23 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 			}
 			its := ykids(m, base, vp+"."+vkey+".items")
 			dx := cv_mode_x(yv(m, base, vp+"."+vkey+".defaultMode"))
-			if len(its) > 0 {
+			if sub != "" && vm {
+				// one key mounted as a file at mountPath (items may rename it)
+				key := sub
+				if len(its) > 0 {
+					ip := vp + "." + vkey + ".items."
+					for _, it := range its {
+						if yv(m, base, ip+it+".path") == sub {
+							key = yv(m, base, ip+it+".key")
+						}
+					}
+				}
+				fp := cv_top(mpath, vn, what, acc)
+				files = append(files, fp+"="+src+":"+k_name(obj+"-"+key))
+				if dx {
+					xfiles = append(xfiles, fp)
+				}
+			} else if len(its) > 0 {
 				ip := vp + "." + vkey + ".items."
 				for _, it := range its {
 					files = append(files, top+"/"+yv(m, base, ip+it+".path")+"="+src+":"+k_name(obj+"-"+yv(m, base, ip+it+".key")))
@@ -611,8 +651,58 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 			} else {
 				cv_note(acc, what, "volume "+vn+": "+src+" "+obj+" not in the input (its keys are unknown): dropped")
 			}
+		} else if yk(m, base, vp+".projected") == "map" {
+			// several Secrets/ConfigMaps merged into one directory
+			top := cv_top(mpath, vn, what, acc)
+			dx := cv_mode_x(yv(m, base, vp+".projected.defaultMode"))
+			for _, si := range ykids(m, base, vp+".projected.sources") {
+				psp := vp + ".projected.sources." + si
+				psrc := ""
+				pobj := ""
+				plk := ""
+				pkey := ""
+				if yk(m, base, psp+".secret") == "map" {
+					psrc = "secret"
+					pkey = "secret"
+					pobj = yv(m, base, psp+".secret.name")
+					plk = "seckeys\t" + pobj
+				} else if yk(m, base, psp+".configMap") == "map" {
+					psrc = "config"
+					pkey = "configMap"
+					pobj = yv(m, base, psp+".configMap.name")
+					plk = "cmkeys\t" + pobj
+				} else {
+					cv_note(acc, what, "volume "+vn+": projected source "+si+" (not a secret or configMap) dropped")
+					continue
+				}
+				pits := ykids(m, base, psp+"."+pkey+".items")
+				if len(pits) > 0 {
+					for _, it := range pits {
+						pp := yv(m, base, psp+"."+pkey+".items."+it+".path")
+						files = append(files, top+"/"+pp+"="+psrc+":"+k_name(pobj+"-"+yv(m, base, psp+"."+pkey+".items."+it+".key")))
+						if dx {
+							xfiles = append(xfiles, top+"/"+pp)
+						}
+					}
+				} else if has(look, plk) {
+					for _, k := range cv_lines(look[plk]) {
+						files = append(files, top+"/"+k+"="+psrc+":"+k_name(pobj+"-"+k))
+						if dx {
+							xfiles = append(xfiles, top+"/"+k)
+						}
+					}
+				} else {
+					cv_note(acc, what, "volume "+vn+": projected "+psrc+" "+pobj+" not in the input (its keys are unknown): dropped")
+				}
+			}
 		} else if yk(m, base, vp+".hostPath") == "map" {
 			binds = append(binds, yv(m, base, vp+".hostPath.path")+":"+cv_top(mpath, vn, what, acc)+mode)
+		} else if yk(m, base, vp+".emptyDir") == "map" && vm {
+			// one tmpfs per emptyDir, shared by its subPaths and by the
+			// initContainers that mount it
+			if mpath != "/tmp" {
+				empties = append(empties, k_name(vn)+vsub+":"+cv_top(mpath, vn, what, acc))
+			}
 		} else if yk(m, base, vp+".emptyDir") == "map" {
 			if mpath == "/tmp" {
 				cv_note(acc, what, "emptyDir "+vn+" at /tmp dropped: each jail already has a private /tmp")
@@ -644,8 +734,79 @@ func cv_workload(m, d, kind, acc, look, svcs) {
 	if len(vols) > 0 {
 		f = f + ",\"volumes\":" + cv_strs(vols)
 	}
-	if len(vsizes) > 0 {
+	if len(vsizes) > 0 && vm {
+		// a VM's disks share one size: the largest claim
+		mx := 0
+		for _, vsz := range vsizes {
+			b := mem_bytes(split(vsz, "=")[1]) / 1048576
+			if b > mx {
+				mx = b
+			}
+		}
+		if mx > 0 {
+			f = f + ",\"volume_mib\":" + str(mx)
+		}
+	} else if len(vsizes) > 0 {
 		f = f + ",\"volume_sizes\":" + cv_strs(vsizes)
+	}
+	// initContainers of an image VM: same image, run in order in the guest
+	// before the app (their emptyDir mounts join the pod's)
+	inits := []string{}
+	if vm {
+		for _, ii := range ykids(m, base, ps+".initContainers") {
+			ip := ps + ".initContainers." + ii
+			iname := yv(m, base, ip+".name")
+			if yv(m, base, ip+".image") != img {
+				cv_note(acc, what, "initContainer "+iname+" dropped: its image "+yv(m, base, ip+".image")+" is not the pod's ("+img+"); colony runs initContainers inside the pod's own image VM")
+				continue
+			}
+			iargv := ystrs(m, base, ip+".command")
+			for _, a := range ystrs(m, base, ip+".args") {
+				iargv = append(iargv, a)
+			}
+			if len(iargv) == 0 {
+				cv_note(acc, what, "initContainer "+iname+" has no command: dropped")
+				continue
+			}
+			ic := ""
+			for _, ei := range ykids(m, base, ip+".env") {
+				if yk(m, base, ip+".env."+ei+".valueFrom") == "" {
+					ic = ic + "export " + yv(m, base, ip+".env."+ei+".name") + "=" + shq(yv(m, base, ip+".env."+ei+".value")) + "; "
+				}
+			}
+			ic = ic + "exec"
+			for _, a := range iargv {
+				ic = ic + " " + shq(a)
+			}
+			inits = append(inits, ic)
+			for _, mi := range ykids(m, base, ip+".volumeMounts") {
+				mp := ip + ".volumeMounts." + mi
+				ivn := yv(m, base, mp+".name")
+				ipath := yv(m, base, mp+".mountPath")
+				isub := yv(m, base, mp+".subPath")
+				ivp := ""
+				for _, vj := range ykids(m, base, ps+".volumes") {
+					if yv(m, base, ps+".volumes."+vj+".name") == ivn {
+						ivp = ps + ".volumes." + vj
+					}
+				}
+				iv := k_name(ivn)
+				if isub != "" && sub_ok(isub) {
+					iv = iv + "/" + isub
+				}
+				ent := iv + ":" + cv_top(ipath, ivn, what, acc)
+				// ":i": mounted only while the initContainers run
+				if ivp != "" && yk(m, base, ivp+".emptyDir") == "map" && ipath != "/tmp" && !contains_str(empties, ent) && !contains_str(empties, ent+":i") {
+					empties = append(empties, ent+":i")
+				}
+			}
+		}
+	}
+	if len(inits) > 0 {
+		f = f + ",\"init\":" + cv_strs(inits)
+	}
+	if len(empties) > 0 {
+		f = f + ",\"empties\":" + cv_strs(empties)
 	}
 	if len(scratch) > 0 {
 		f = f + ",\"scratch\":" + cv_strs(scratch)

@@ -27,13 +27,13 @@ cat > $T/j.json <<J
 J
 $C apply -f $T/j.json >/dev/null || ko "apply job"
 $C agent --interval 200 2>/dev/null & AG=$!
-waitfor 'pgrep -fa "colony.cmd=" >> $T/cmdlines; grep -q RUN-2 $T/logs/count-0.log 2>/dev/null' && ok "volume kept across VM boots (RUN-2 read RUN-1's count)" || ko "volume: $(st count-0) $(grep -a -E 'RUN|colony:' $T/logs/count-0.log | tail -3)"
+waitfor 'pgrep -fa "colony.vols=.*$T/" >> $T/cmdlines; pgrep -fa "$T/.*colony.vols=" >> $T/cmdlines; grep -q RUN-2 $T/logs/count-0.log 2>/dev/null' && ok "volume kept across VM boots (RUN-2 read RUN-1's count)" || ko "volume: $(st count-0) $(grep -a -E 'RUN|colony:' $T/logs/count-0.log | tail -3)"
 grep -q "TOKEN-OK-$SV" $T/logs/count-0.log && ok "secret arrives as env (equal to the file)" || ko "secret env"
 grep -q FILE-OK $T/logs/count-0.log && grep -q 'mode = vm' $T/logs/count-0.log && ok "secret and config files mounted" || ko "files"
 [ "$(stat -c %a $T/volumes/vdata.img)" = 600 ] && ok "volume disk is owner-only" || ko "disk mode"
 printf '%s\n' "$SV" > $T/pat
 sed -n 's/.*colony\.cmd=\([A-Za-z0-9+\/=]*\).*/\1/p' $T/cmdlines | sort -u | while read -r b; do echo "$b" | base64 -d; echo; done > $T/decoded
-[ -s $T/decoded ] && ! grep -qF -f $T/pat $T/decoded && ! grep -qaF -f $T/pat $T/cmdlines && ok "secret not in any captured guest command line (decoded)" || ko "secret on a command line"
+[ -s $T/cmdlines ] && ! grep -q "colony\.cmd=" $T/cmdlines && ! grep -qaF -f $T/pat $T/cmdlines && ok "secret not in any captured guest command line (the command itself travels in the owner-only initrd)" || ko "secret on a command line"
 $C delete count >/dev/null; waitfor '! pgrep -f "$T/volumes/vdata.img" >/dev/null'
 # a service with a volume: colony stop -> TERM in the guest, sync, unmount
 cat > $T/s.json <<J

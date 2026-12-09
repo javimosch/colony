@@ -30,6 +30,11 @@ type Pod struct {
 	volumes []string
 	files []string
 	exec_files []string
+	run_as_user int
+	run_as_group int
+	fs_group int
+	empties []string
+	init []string
 	expose_mode string
 	oci string
 	volume_mib int
@@ -221,7 +226,7 @@ func norm_pod(p) (r) {
 
 // spec generation: a checksum of what an instance is started from
 func gen_of(p) (r) {
-	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p) + oci_gen(p) + startup_gen(p) + cpu_gen(p))))
+	return str(crc32(bytes(json(p.cmd) + "|" + p.net + "|" + p.mem + "|" + p.restart + "|" + json(p.probe) + "|" + json(p.binds) + "|" + p.image + "|" + p.image_sha256 + "|" + json(p.env) + "|" + secrets_digest(p) + "|" + p.runtime + "|" + p.kernel + "|" + p.initrd + vol_digest(p) + files_digest(p) + oci_gen(p) + startup_gen(p) + cpu_gen(p) + "|e" + json(p.empties) + json(p.init) + "|u" + str(p.run_as_user) + ":" + str(p.run_as_group) + ":" + str(p.fs_group))))
 }
 
 // "" when the spec is acceptable, else the reason
@@ -264,9 +269,6 @@ func check_pod(raw) (r) {
 		if len(vp) < 2 || len(vp) > 3 || !valid_name(vol_base(v)) || !sub_ok(vol_sub(v)) || (len(vp) == 3 && vp[2] != "ro" && vp[2] != "rw") {
 			return "volumes entries are NAME[/sub/dir]:/jail/dir[:ro|rw], NAME is [a-z0-9-]{1,48}"
 		}
-		if vol_sub(v) != "" && p.oci != "" {
-			return "an oci pod's volume is a whole disk: no NAME/sub/dir"
-		}
 		dst := vp[1]
 		if p.oci != "" && guest_path_ok(dst) {
 			// an image guest mounts its disks anywhere in its own root
@@ -307,6 +309,22 @@ func check_pod(raw) (r) {
 		}
 		vseen[t] = 1
 	}
+	if (len(p.empties) > 0 || len(p.init) > 0) && p.oci == "" {
+		return "empties and init are for image VMs (oci)"
+	}
+	for _, e := range p.empties {
+		ep := split(e, ":")
+		esub := ""
+		if index(ep[0], "/") > 0 {
+			esub = substr(ep[0], index(ep[0], "/")+1, len(ep[0]))
+		}
+		if len(ep) == 3 && ep[2] == "i" {
+			ep = ep[0:2]
+		}
+		if len(ep) != 2 || !valid_name(split(ep[0], "/")[0]) || !sub_ok(esub) || !guest_path_ok(ep[1]) {
+			return "empties entries are VOLUME[/sub]:/guest/path[:i]"
+		}
+	}
 	if len(p.scratch) > 0 && p.runtime == "spore" && p.oci == "" {
 		return "runtime spore has no scratch dirs (its guest filesystem is already per run)"
 	}
@@ -319,7 +337,7 @@ func check_pod(raw) (r) {
 	if len(p.volumes) > 0 && p.runtime == "spore" && p.oci == "" {
 		return "runtime spore supports volumes only with oci"
 	}
-	if p.oci != "" && len(p.volumes) > 4 {
+	if p.oci != "" && len(vm_disk_names(p, "")) > 4 {
 		return "an oci pod has at most four volumes (its VM has four disk slots)"
 	}
 	if p.oci != "" && len(p.volumes) > 0 && p.replicas > 1 && p.kind != "stateful" {
@@ -1300,6 +1318,9 @@ func render_files(p, inst) (r) {
 // a mount path inside an image guest's root: absolute, no . or .. parts,
 // not the root itself, nor /proc, /dev, /sys or colony's /.colony
 func guest_path_ok(t) (r) {
+	if t == "/dev/shm" {
+		return true
+	}
 	if len(t) < 2 || index(t, "/") != 0 || contains(t, "//") || contains(t, "/./") || contains(t, "/../") || has_suffix(t, "/..") || has_suffix(t, "/.") {
 		return false
 	}
@@ -1688,12 +1709,12 @@ func start_spore(p, inst) (r) {
 	disk := ""
 	if p.oci != "" {
 		sc = oci_command(p)
-		initrd = oci_guest_initrd(p, inst)
+		initrd = oci_guest_initrd(p, inst, sc)
 		if initrd == "" {
 			return -1
 		}
 		disks := oci_volume_disks(p, inst)
-		if len(disks) != len(p.volumes) {
+		if len(disks) != len(vm_disk_names(p, inst)) {
 			return -1
 		}
 		disk = join(disks, "\n")
@@ -1716,7 +1737,18 @@ func start_spore(p, inst) (r) {
 	// (about 3x the gzip initrd), plus the archive itself while it unpacks,
 	// comes on top of what the app may use
 	if p.oci != "" && p.mem != "" {
-		ram = ram + file_size(initrd)*4/1048576 + 64
+		// the root is a tmpfs capped at half the RAM: twice the unpacked
+		// image (measured when it was flattened), plus the archive while
+		// it unpacks
+		kib := read_int(oci_dir(p.oci) + "/root.kib")
+		if kib <= 0 {
+			kib = file_size(initrd) * 4 / 1024
+		}
+		ram = ram + kib*2/1024 + file_size(initrd)/1048576 + 64
+		if len(p.scratch) > 0 || len(p.empties) > 0 {
+			// emptyDirs are tmpfs in the guest
+			ram = ram + 256
+		}
 	}
 	tmo := "none"
 	if p.kind == "job" {
@@ -1727,7 +1759,10 @@ func start_spore(p, inst) (r) {
 		bin = "spore"
 	}
 	// spore's devices are virtio-mmio: the guest kernel is told where they are
-	cl := "console=ttyS0 reboot=k panic=-1 quiet acpi=off pci=off random.trust_cpu=on colony.cmd=" + base64_encode(sc)
+	cl := "console=ttyS0 reboot=k panic=-1 quiet acpi=off pci=off random.trust_cpu=on"
+	if p.oci == "" {
+		cl = cl + " colony.cmd=" + base64_encode(sc)
+	}
 	port := read_int(runf(inst, "port"))
 	net := ""
 	back := 0
@@ -1745,19 +1780,49 @@ func start_spore(p, inst) (r) {
 		// disk i is the guest's vd<a+i>: spore's windows, in the same order
 		mmio := []string{"4K@0xd0000000:5", "4K@0xd0002000:9", "4K@0xd0003000:10", "4K@0xd0004000:11"}
 		vl := []string{}
+		names := vm_disk_names(p, inst)
 		for di, dpath := range split(disk, "\n") {
-			vp := split(p.volumes[di], ":")
-			ro := len(vp) > 2 && vp[2] == "ro"
 			cl = cl + " virtio_mmio.device=" + mmio[di]
-			if ro {
-				vl = append(vl, vp[1]+":ro")
+			// read-only only when every mount of this disk is
+			allro := true
+			for _, v := range p.volumes {
+				vp := split(v, ":")
+				if vol_name(p, inst, v) == names[di] && !(len(vp) > 2 && vp[2] == "ro") {
+					allro = false
+				}
+			}
+			if allro {
 				net = net + " --disk-ro " + shq(dpath)
 			} else {
-				vl = append(vl, vp[1])
 				net = net + " --disk " + shq(dpath)
 			}
 		}
+		for _, v := range p.volumes {
+			vp := split(v, ":")
+			di := 0
+			for k, nm := range names {
+				if nm == vol_name(p, inst, v) {
+					di = k
+				}
+			}
+			sub := vol_sub(v)
+			if sub == "" {
+				sub = "-"
+			}
+			mode := "rw"
+			if len(vp) > 2 && vp[2] == "ro" {
+				mode = "ro"
+			}
+			vl = append(vl, str(di)+"+"+sub+"+"+vp[1]+"+"+mode)
+		}
 		cl = cl + " colony.vols=" + join(vl, ",")
+	}
+	if p.oci != "" && len(vm_services()) > 0 {
+		if !contains(net, "--net on") {
+			net = net + " --net on --isolate off"
+			cl = cl + " virtio_mmio.device=4K@0xd0001000:6 colony.net=1"
+		}
+		net = net + vm_service_allows()
 	}
 	if p.oci != "" {
 		// stop: the guest init stops the app, syncs and unmounts (inside colony's 5 s)
@@ -1766,7 +1831,7 @@ func start_spore(p, inst) (r) {
 	c := shq(bin) + " " + shq(p.kernel) + " --initrd " + shq(initrd) + " --cmdline " + shq(cl) + " --ram-mib " + str(ram) + " --timeout-ms " + tmo + net + " --expect-file " + shq(runf(inst, "expect")) + " --report " + shq(runf(inst, "report"))
 	if back > 0 {
 		// one process to track: a shell that runs the relay and spore and stops both
-		c = "sh -c " + shq(shq(self_exe())+" vmrelay "+str(port)+" "+str(back)+" & r=$!; "+c+" & s=$!; trap 'kill $s $r 2>/dev/null' TERM; wait $s; kill $r 2>/dev/null")
+		c = "sh -c " + shq(shq(self_exe())+" vmrelay "+str(port)+" "+str(back)+vm_go(p)+" & r=$!; "+c+" & s=$!; trap 'kill $s $r 2>/dev/null' TERM; wait $s; kill $r 2>/dev/null")
 	}
 	log := home() + "/logs/" + inst + ".log"
 	code, out, _ := exec("bash -c " + shq("( "+close_fds_sh()+"; exec "+c+" ) >>"+shq(log)+" 2>&1 </dev/null & echo $!"))
@@ -1826,6 +1891,24 @@ func vol_name(p, inst, v) (r) {
 		return n + "-" + inst
 	}
 	return n
+}
+
+// image guests (colony's init) wait for the relay's go byte
+func vm_go(p) (r) {
+	if p.oci != "" {
+		return " go"
+	}
+	return ""
+}
+
+// the distinct disks of an image VM, in order of first use
+func vm_disk_names(p, inst) (r) {
+	r = []string{}
+	for _, v := range p.volumes {
+		if !contains_str(r, vol_name(p, inst, v)) {
+			r = append(r, vol_name(p, inst, v))
+		}
+	}
 }
 
 func vol_names(p, inst) (r) {

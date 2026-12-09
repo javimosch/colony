@@ -356,6 +356,7 @@ func oci_flatten_script() (r) {
 		"cp /out/busybox $r/.colony/bin/busybox\n" +
 		"for a in $(/out/busybox --list); do [ \"$a\" = busybox ] || ln -sf busybox $r/.colony/bin/$a; done\n" +
 		"cp /out/init.sh $r/init; chmod 755 $r/init\n" +
+		"du -sk $r | cut -f1 > /out/root.kib\n" +
 		"(cd $r && find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -1) > /out/initrd.gz.part\n" +
 		"mv /out/initrd.gz.part /out/initrd.gz\n"
 }
@@ -368,40 +369,67 @@ func oci_init() (r) {
 		"# base64 -d, or awk when this busybox was built without base64\n" +
 		"b64d() { if command -v base64 >/dev/null; then base64 -d; else awk 'BEGIN{b=\"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/\"; for(i=0;i<64;i++) v[substr(b,i+1,1)]=i; p[0]=1; for(i=1;i<9;i++) p[i]=p[i-1]*2} {s=s $0} END{n=0; x=0; for(i=1;i<=length(s);i++){c=substr(s,i,1); if(c==\"=\") break; if(!(c in v)) continue; x=x*64+v[c]; n+=6; if(n>=8){n-=8; k=int(x/p[n]); printf \"%c\", k; x-=k*p[n]}}}'; fi; }\n" +
 		"mount -t proc proc /proc\nmount -t sysfs sys /sys\nmount -t devtmpfs dev /dev 2>/dev/null\n" +
+		"# the links every container runtime provides (scripts readlink /dev/stdout)\n" +
+		"ln -sf /proc/self/fd /dev/fd; ln -sf /proc/self/fd/0 /dev/stdin; ln -sf /proc/self/fd/1 /dev/stdout; ln -sf /proc/self/fd/2 /dev/stderr\n" +
 		"mkdir -p /tmp /run && mount -t tmpfs tmp /tmp\nip link set lo up\n" +
-		"for w in $(cat /proc/cmdline); do\n  case \"$w\" in\n    colony.cmd=*) c=$(echo \"${w#colony.cmd=}\" | b64d) ;;\n    colony.rev=*) rev=${w#colony.rev=} ;;\n  esac\ndone\n" +
-		"if [ -n \"${rev:-}\" ]; then\n" +
+		"for w in $(cat /proc/cmdline); do\n  case \"$w\" in\n    colony.cmd=*) c=$(echo \"${w#colony.cmd=}\" | b64d) ;;\n    colony.rev=*) rev=${w#colony.rev=} ;;\n    colony.net=*) vnet=1 ;;\n  esac\ndone\n" +
+		"if [ -n \"${rev:-}${vnet:-}\" ]; then\n" +
 		"  i=0; while [ ! -e /sys/class/net/eth0 ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done\n" +
 		"  ip link set eth0 up && ip addr add 10.77.0.2/24 dev eth0 && ip route add 192.0.2.0/24 via 10.77.0.1\n" +
-		"  for i in 1 2 3 4; do\n    ( hex=$(printf '%04X' \"$rev\")\n      while :; do\n        grep -q \":$hex 00000000:0000 0A\" /proc/net/tcp || { sleep 0.2; continue; }\n        nc 192.0.2.1 9000 -e nc 127.0.0.1 \"$rev\" 2>/dev/null || sleep 0.2\n      done ) &\n  done\nfi\n" +
+		"fi\n" +
+		"if [ -n \"${rev:-}\" ]; then\n" +
+		"  # parked at the host; the app is dialled only on the host's go byte\n" +
+		"  for i in 1 2 3 4; do\n    ( hex=$(printf '%04X' \"$rev\")\n      while :; do\n        grep -qE \"^ *[0-9]+: [0-9A-F]+:$hex [0-9A-F]+:0000 0A\" /proc/net/tcp /proc/net/tcp6 2>/dev/null || { sleep 0.2; continue; }\n        nc 192.0.2.1 9000 -e sh -c \"dd bs=1 count=1 >/dev/null 2>&1 && exec nc 127.0.0.1 $rev\" 2>/dev/null || sleep 0.2\n      done ) &\n  done\nfi\n" +
+		"[ -f /.colony/cmd ] && c=$(cat /.colony/cmd)\n" +
 		"if [ -z \"${c:-}\" ]; then echo 'colony: could not read the pod command'; echo 'COLONY-EXIT 127'; reboot -f; fi\n" +
 		"for w in $(cat /proc/cmdline); do case \"$w\" in colony.vols=*) vols=${w#colony.vols=} ;; esac; done\n" +
 		"mounted=''\n" +
+		"# colony.vols entries: DISK+SUB+TARGET+rw|ro (SUB - for the whole disk);\n" +
+		"# each disk is mounted once under /.colony, then bound at its targets\n" +
+		"disks=''\n" +
 		"if [ -n \"${vols:-}\" ]; then\n" +
-		"  n=0\n" +
 		"  for vol in $(echo \"$vols\" | tr ',' ' '); do\n" +
-		"    dev=/dev/vd$(echo abcd | cut -c$((n+1))); n=$((n+1))\n" +
-		"    t=${vol%:ro}; o=rw; [ \"$t\" != \"$vol\" ] && o=ro\n" +
-		"    i=0; while [ ! -b $dev ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done\n" +
-		"    mkdir -p \"$t\" && mount -t ext4 -o $o $dev \"$t\" || { echo \"colony: cannot mount $dev at $t\"; echo 'COLONY-EXIT 126'; reboot -f; }\n" +
+		"    n=${vol%%+*}; r=${vol#*+}; sub=${r%%+*}; r=${r#*+}; t=${r%+*}; o=${r##*+}\n" +
+		"    dev=/dev/vd$(echo abcd | cut -c$((n+1))); m=/.colony/disk$n\n" +
+		"    if [ ! -d $m ]; then\n" +
+		"      i=0; while [ ! -b $dev ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done\n" +
+		"      mkdir -p $m && mount -t ext4 $dev $m || { echo \"colony: cannot mount $dev\"; echo 'COLONY-EXIT 126'; reboot -f; }\n" +
+		"      disks=\"$m $disks\"\n" +
+		"    fi\n" +
+		"    s=$m; [ \"$sub\" != - ] && s=$m/$sub && mkdir -p \"$s\"\n" +
+		"    mkdir -p \"$t\" && mount --bind \"$s\" \"$t\" || { echo \"colony: cannot mount at $t\"; echo 'COLONY-EXIT 126'; reboot -f; }\n" +
+		"    [ $o = ro ] && mount -o remount,bind,ro \"$t\"\n" +
 		"    mounted=\"$t $mounted\"\n" +
 		"  done\n" +
 		"fi\n" +
 		"[ -f /.colony/secrets.env ] && . /.colony/secrets.env\n" +
 		"echo COLONY-START\n" +
-		"/.colony/bin/sh -c \"$c\" &\napp=$!\n" +
+		"# stdout/stderr: a pipe, as under a kubelet: a non-root app can reopen it\n" +
+		"# (/dev/stderr symlinks) where it could not reopen the root-owned console\n" +
+		"mkfifo -m 666 /.colony/out && { cat /.colony/out > /dev/console & cpid=$!; }\n" +
+		"if [ -n \"${cpid:-}\" ]; then /.colony/bin/sh -c \"$c\" >/.colony/out 2>&1 & else /.colony/bin/sh -c \"$c\" & fi\napp=$!\n" +
 		"# colony stop: spore writes colony-stop on the console\n" +
 		"( while read -r l; do [ \"$l\" = colony-stop ] && kill -TERM $app 2>/dev/null; done ) </dev/console &\n" +
 		"wait $app; rc=$?\n" +
-		"sync; for t in $mounted; do umount \"$t\" 2>/dev/null; done\n" +
+		"# let the relay drain, but a daemon child holding the pipe must not hang the stop\n" +
+		"if [ -n \"${cpid:-}\" ]; then i=0; while kill -0 $cpid 2>/dev/null && [ $i -lt 10 ]; do sleep 0.1; i=$((i+1)); done; kill $cpid 2>/dev/null; fi\n" +
+		"sync; for t in $mounted $disks; do umount \"$t\" 2>/dev/null; done\n" +
 		"echo \"COLONY-EXIT $rc\"\nreboot -f\n"
+}
+
+// a guest shell command, run as the pod's runAsUser when it has one
+func oci_as_user(p, cmd) (r) {
+	if p.run_as_user > 0 {
+		return "/.colony/bin/su -p -s /.colony/bin/sh colony-run -c " + shq(cmd)
+	}
+	return "/.colony/bin/sh -c " + shq(cmd)
 }
 
 // "" when the image is ready; otherwise the reason, and a pull is started
 func oci_ready(p) (r) {
 	d := oci_dir(p.oci)
-	if len(p.volumes) > 1 && !spore_multi_disk() {
-		return "this node's spore takes one disk: update spore for " + str(len(p.volumes)) + " volumes"
+	if len(vm_disk_names(p, "")) > 1 && !spore_multi_disk() {
+		return "this node's spore takes one disk: update spore for " + str(len(vm_disk_names(p, ""))) + " volumes"
 	}
 	if file_size(d+"/initrd.gz") > 0 && file_size(d+"/config") > 0 && read_file(d+"/init.sha") == sha256(oci_init()) {
 		return ""
@@ -431,9 +459,10 @@ func oci_command(p) (r) {
 	for _, e := range p.env {
 		sc = sc + "export " + env_key(e) + "=" + shq(env_val(e)) + "; "
 	}
-	// emptyDir: the guest root is already writable and per run
+	// emptyDir: an empty tmpfs over whatever the image has there (Bitnami
+	// copies its defaults in), world-writable as Kubernetes makes them
 	for _, d := range p.scratch {
-		sc = sc + "mkdir -p " + shq(d) + "; "
+		sc = sc + "mkdir -p " + shq(d) + " && mount -t tmpfs -o mode=1777 emptydir " + shq(d) + "; "
 	}
 	if cfg.workdir != "" {
 		sc = sc + "cd " + shq(cfg.workdir) + " 2>/dev/null; "
@@ -449,18 +478,72 @@ func oci_command(p) (r) {
 	for _, a := range argv {
 		q = q + " " + shq(a)
 	}
-	return sc + "exec" + q
+	// emptyDirs: one tmpfs each under /.colony/empty, bound at every mount
+	// (with its subPath); world-writable, as Kubernetes makes them. Mounts
+	// marked :i exist only while the initContainers run; the app's are bound
+	// after them, so each container sees its own mounts
+	edone := []string{}
+	for _, e := range p.empties {
+		ev := split(split(e, ":")[0], "/")[0]
+		if !contains_str(edone, ev) {
+			edone = append(edone, ev)
+			sc = sc + "mkdir -p /.colony/empty/" + ev + " && mount -t tmpfs -o mode=1777 emptydir /.colony/empty/" + ev + "; "
+		}
+	}
+	ibind := ""
+	iun := ""
+	mbind := ""
+	for _, e := range p.empties {
+		ep := split(e, ":")
+		src := "/.colony/empty/" + ep[0]
+		b := "mkdir -p " + shq(src) + " " + shq(ep[1]) + " && chmod 1777 " + shq(src) + " && mount --bind " + shq(src) + " " + shq(ep[1]) + "; "
+		if len(ep) == 3 {
+			ibind = ibind + b
+			iun = iun + "umount " + shq(ep[1]) + "; "
+		} else {
+			mbind = mbind + b
+		}
+	}
+	// fsGroup: volumes belong to that group, group-writable (Kubernetes'
+	// fsGroupChangePolicy Always)
+	if p.fs_group > 0 {
+		sc = sc + "echo " + shq("colony-fs:x:"+str(p.fs_group)+":colony-run") + " >> /etc/group; "
+		for _, v := range p.volumes {
+			t := split(v, ":")[1]
+			sc = sc + "chgrp -R " + str(p.fs_group) + " " + shq(t) + " 2>/dev/null; chmod -R g+rwX " + shq(t) + " 2>/dev/null; "
+		}
+	}
+	// runAsUser: an /etc/passwd entry for the id, then su (busybox su keeps
+	// the environment with -p and sets the groups from /etc/group)
+	if p.run_as_user > 0 {
+		g := p.run_as_group
+		if g <= 0 {
+			g = p.run_as_user
+		}
+		sc = sc + "echo " + shq("colony-run:x:"+str(p.run_as_user)+":"+str(g)+"::/:/bin/sh") + " >> /etc/passwd; "
+		sc = sc + "grep -q " + shq(":"+str(g)+":") + " /etc/group 2>/dev/null || echo " + shq("colony-run:x:"+str(g)+":") + " >> /etc/group; "
+	}
+	// initContainers, in order; one that fails ends the boot (and colony
+	// restarts the pod, as the kubelet would)
+	if len(p.init) > 0 {
+		sc = sc + ibind
+		for _, ic := range p.init {
+			sc = sc + oci_as_user(p, ic) + " || exit $?; "
+		}
+		sc = sc + iun
+	}
+	sc = sc + mbind
+	return sc + "exec " + oci_as_user(p, "exec"+q)
 }
 
 // the image initrd, plus (when the pod has secrets or files) a per-instance
 // archive appended to it: Linux unpacks concatenated cpio archives in order.
 // Secret values never go on the kernel command line, which any host user
 // can read with ps.
-func oci_guest_initrd(p, inst) (r) {
+// the command goes in the archive too, as /.colony/cmd: an image's env
+// (postgres: dozens of variables) is too long for the kernel command line
+func oci_guest_initrd(p, inst, sc) (r) {
 	base := oci_dir(p.oci) + "/initrd.gz"
-	if len(p.secrets) == 0 && len(p.files) == 0 {
-		return base
-	}
 	x := runf(inst, "guest")
 	clear_tree(x)
 	system("umask 077 && mkdir -p " + shq(x+"/.colony"))
@@ -469,13 +552,28 @@ func oci_guest_initrd(p, inst) (r) {
 		se = se + "export " + env_key(e) + "=" + shq(read_file(secret_path(env_val(e)))) + "\n"
 	}
 	write_file(x+"/.colony/secrets.env", se)
+	write_file(x+"/.colony/cmd", sc)
+	// service names: 192.0.2.N in the guest, carried by spore to the
+	// service's cluster IP on the node (vm_service_allows)
+	hs := "127.0.0.1 localhost\n::1 localhost\n"
+	for k, l := range vm_services() {
+		vf := split(l, " ")
+		hs = hs + "192.0.2." + str(10+k) + " " + join(vf[2:len(vf)], " ") + "\n"
+	}
+	system("mkdir -p " + shq(x+"/etc"))
+	write_file(x+"/etc/hosts", hs)
 	for _, f := range p.files {
 		dst := env_key(f)
 		system("umask 077 && mkdir -p " + shq(x+substr(dst, 0, last_slash(dst))))
 		write_file(x+dst, read_file(secret_path(file_store_name(f))))
-		if contains_str(p.exec_files, dst) {
-			system("chmod 755 " + shq(x+dst))
-		}
+	}
+	// modes as Kubernetes mounts them: directories 0755 (this archive's
+	// entries replace the image's own /opt, /etc ... when it unpacks, so 0700
+	// would lock the image's non-root users out), files 0644 (0755 with an
+	// execute bit), colony's secrets.env and cmd root-only (/.colony/bin stays reachable for runAsUser)
+	system("find " + shq(x) + " -type d -exec chmod 755 {} + && find " + shq(x) + " -type f -exec chmod 644 {} +  && chmod 600 " + shq(x+"/.colony/secrets.env") + " " + shq(x+"/.colony/cmd"))
+	for _, f := range p.exec_files {
+		system("chmod 755 " + shq(x+f) + " 2>/dev/null")
 	}
 	out := runf(inst, "initrd")
 	code, _, _ := exec("umask 077 && (cd " + shq(x) + " && find . | cpio -o -H newc -R 0:0 2>/dev/null | gzip -1) > " + shq(out+".extra") + " && cat " + shq(base) + " " + shq(out+".extra") + " > " + shq(out))
@@ -487,7 +585,28 @@ func oci_guest_initrd(p, inst) (r) {
 	return out
 }
 
-// volumes/NAME.img: one ext4 disk per volume, made once (sparse); in the
+// the services an image VM can reach: lines "CLUSTERIP CPORT names...",
+// at most 200 (192.0.2.10 to .209)
+func vm_services() (r) {
+	r = []string{}
+	for _, l := range split(read_file(home()+"/view/vmsvc"), "\n") {
+		if len(split(l, " ")) >= 3 && len(r) < 200 {
+			r = append(r, l)
+		}
+	}
+}
+
+// spore flags carrying each service's guest address to its cluster IP
+func vm_service_allows() (r) {
+	r = ""
+	for k, l := range vm_services() {
+		f := split(l, " ")
+		r = r + " --tcp-allow 192.0.2." + str(10+k) + ":" + f[1] + "=" + f[0] + ":" + f[1]
+	}
+}
+
+// volumes/NAME.img: one ext4 disk per distinct volume (two mounts of one
+// volume, with different subPaths, share it), made once (sparse); in the
 // pod's order. Fewer paths than volumes means a disk could not be made.
 func oci_volume_disks(p, inst) (r) {
 	r = []string{}
@@ -496,7 +615,12 @@ func oci_volume_disks(p, inst) (r) {
 	if mib <= 0 {
 		mib = 1024
 	}
+	seen := make(map[string]int)
 	for _, v := range p.volumes {
+		if has(seen, vol_name(p, inst, v)) {
+			continue
+		}
+		seen[vol_name(p, inst, v)] = 1
 		img := home() + "/volumes/" + vol_name(p, inst, v) + ".img"
 		if file_size(img) <= 0 {
 			code, _, _ := exec("umask 077 && truncate -s " + str(mib) + "M " + shq(img+".new") + " && mkfs.ext4 -q -F -I 256 -E root_owner=0:0 " + shq(img+".new") + " 2>/dev/null && mv " + shq(img+".new") + " " + shq(img))

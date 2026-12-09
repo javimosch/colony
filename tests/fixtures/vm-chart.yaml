@@ -1,0 +1,118 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cfg
+data:
+  my.cnf: "[mysqld]"
+  run.sh: "#!/bin/sh"
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: sec
+stringData:
+  password: pw
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: db
+spec:
+  selector:
+    app: db
+  ports:
+    - port: 3306
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db
+spec:
+  selector:
+    matchLabels:
+      app: db
+  template:
+    metadata:
+      labels:
+        app: db
+    spec:
+      securityContext:
+        fsGroup: 1001
+        runAsUser: 5
+      initContainers:
+        - name: prep
+          image: example/db:1
+          command: ["/bin/bash", "-ec"]
+          args: ["cp -r /opt/app /emptydir/app-dir"]
+          env:
+            - name: STAGE
+              value: init
+          volumeMounts:
+            - name: empty
+              mountPath: /emptydir
+        - name: other
+          image: busybox
+          command: ["true"]
+      containers:
+        - name: db
+          image: example/db:1
+          securityContext:
+            runAsUser: 1001
+            runAsGroup: 1001
+          ports:
+            - containerPort: 3306
+          livenessProbe:
+            exec:
+              command: ["/health.sh"]
+          volumeMounts:
+            - name: empty
+              mountPath: /opt/app
+              subPath: app-dir
+            - name: empty
+              mountPath: /tmp
+              subPath: tmp-dir
+            - name: shm
+              mountPath: /dev/shm
+            - name: cfg
+              mountPath: /opt/db/conf/my.cnf
+              subPath: my.cnf
+            - name: scripts
+              mountPath: /scripts
+            - name: secrets
+              mountPath: /secrets
+            - name: data
+              mountPath: /var/lib/db
+              subPath: db
+      volumes:
+        - name: empty
+          emptyDir: {}
+        - name: shm
+          emptyDir:
+            medium: Memory
+        - name: cfg
+          configMap:
+            name: cfg
+        - name: scripts
+          configMap:
+            name: cfg
+            defaultMode: 0755
+            items:
+              - key: run.sh
+                path: run.sh
+        - name: secrets
+          projected:
+            sources:
+              - secret:
+                  name: sec
+              - configMap:
+                  name: cfg
+                  items:
+                    - key: my.cnf
+                      path: conf/my.cnf
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        resources:
+          requests:
+            storage: 2Gi

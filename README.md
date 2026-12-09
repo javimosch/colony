@@ -209,18 +209,24 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   objects support `=`, `!=`, `in`, `notin`, `key` and `!key`. Services
   are stored and folded into the pods they select (the expose port), and
   changing one re-applies the namespace's workloads. ServiceAccounts,
-  PodDisruptionBudgets and NetworkPolicies are stored only (not enforced).
+  PodDisruptionBudgets and NetworkPolicies are stored only (not enforced). PersistentVolumeClaims and Ingresses are stored and folded into the workloads that use them.
 - **Containers run inside their image** when the server is started with
   `COLONY_VM_KERNEL=/path/to/vmlinuz` (nodes need KVM and spore): every
   container with an image becomes a spore VM booted from that image, using
   the image's entrypoint when the container has no command. The stock
-  `helm create` chart and the Bitnami redis chart install and run this way
-  (`tests/helm-vm.sh`, needs Docker Hub; ~90 s). In a VM, mounts keep the
+  `helm create` chart and the Bitnami redis, postgresql and wordpress
+  (+ mariadb, with its Ingress) charts install and run this way
+  (`tests/helm-vm.sh`, needs Docker Hub; ~5 min). In a VM, colony also runs
+  same-image initContainers before the app, gives each emptyDir one tmpfs
+  shared by its subPaths, applies runAsUser/runAsGroup/fsGroup, mounts
+  projected Secret/ConfigMap volumes and single-file subPath mounts, and lets
+  VMs reach Services by name (spore carries each to its cluster IP). In a VM, mounts keep the
   chart's paths, ConfigMap `defaultMode`/`mode` execute bits apply, emptyDirs
   are plain directories, guest RAM is the memory limit plus room for the
   unpacked image, and exec probes become TCP checks of the pod's port (colony
   cannot run a command inside the guest; with no port they are dropped, with
-  a note). Without `COLONY_VM_KERNEL`, a container's command runs on the
+  a note). A probe reports a VM's port up only while the app inside listens.
+  Without `COLONY_VM_KERNEL`, a container's command runs on the
   node's own binaries, and a container with no command is refused with an
   error naming it and its image.
 - `kubectl cp` works both ways (tar over exec; the pod needs `tar`, which

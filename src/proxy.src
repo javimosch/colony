@@ -308,6 +308,8 @@ func sync_services(svcs, host, started) {
 	// /colony in every jail (read-only): live addresses, and hosts lines that
 	// name each service (and each instance) after its cluster IP
 	hl := ""
+	// image VMs reach services through spore: "CLUSTERIP CPORT names..."
+	vl := ""
 	for _, sv := range svcs {
 		if sv.port == 0 {
 			if len(sv.backends) > 0 {
@@ -315,6 +317,9 @@ func sync_services(svcs, host, started) {
 			}
 			if sv.cluster_ip != "" {
 				hl = hl + sv.cluster_ip + " " + sv.name + " " + sv.alias + " " + sv.alias + ".colony\n"
+				if sv.cport > 0 {
+					vl = vl + sv.cluster_ip + " " + str(sv.cport) + " " + sv.name + " " + sv.alias + " " + sv.alias + ".svc.cluster.local\n"
+				}
 			}
 			continue
 		}
@@ -331,6 +336,9 @@ func sync_services(svcs, host, started) {
 				al = " " + sv.alias + " " + sv.alias + ".svc.cluster.local"
 			}
 			hl = hl + at + " " + sv.name + " " + sv.name + ".colony" + al + "\n"
+			if sv.cluster_ip != "" && sv.cport > 0 {
+				vl = vl + sv.cluster_ip + " " + str(sv.cport) + " " + sv.name + al + "\n"
+			}
 		}
 	}
 	if read_file(home()+"/svcenv") != envs {
@@ -343,6 +351,9 @@ func sync_services(svcs, host, started) {
 	}
 	if read_file(home()+"/view/hosts") != hl {
 		write_file(home()+"/view/hosts", hl)
+	}
+	if read_file(home()+"/view/vmsvc") != vl {
+		write_file(home()+"/view/vmsvc", vl)
 	}
 	routes := ""
 	for _, sv := range svcs {
@@ -404,7 +415,46 @@ func vm_pair(c, g) {
 	close(c)
 }
 
-func run_vmrelay(front, back) {
+func vm_after(ms, t) {
+	sleep(ms)
+	t <- true
+}
+
+// a client gets a guest connection, or is closed after 1.5 s: the guest
+// dials in only while its app listens, so a closed connection means nothing
+// is listening, as a refused one would (the VM port probe relies on it)
+// on pairing, the relay writes "g": only then does the guest connect to its
+// app, so a parked connection never sits idle at the app (mariadb drops those
+// after 10 s, and a client paired with one is lost)
+func vm_next(pool, t) (r) {
+	r = -1
+	select {
+	case g := <-pool:
+		r = g
+	case <-t:
+		r = -1
+	}
+}
+
+func vm_client(c, pool, signal) {
+	t := make(chan bool)
+	go vm_after(1500, t)
+	for {
+		g := vm_next(pool, t)
+		if g < 0 {
+			close(c)
+			break
+		}
+		if !signal || write_bytes(g, bytes("g")) >= 0 {
+			vm_pair(c, g)
+			break
+		}
+		close(g)
+	}
+}
+
+// signal: the guest waits for the go byte (colony's own image-guest init)
+func run_vmrelay(front, back, signal) {
 	fs := listen_on("127.0.0.1", front)
 	bs := listen_on("127.0.0.1", back)
 	if fs < 0 || bs < 0 {
@@ -415,8 +465,7 @@ func run_vmrelay(front, back) {
 	for {
 		c := accept(fs)
 		if c >= 0 {
-			g := <-pool
-			go vm_pair(c, g)
+			go vm_client(c, pool, signal)
 		}
 	}
 }
