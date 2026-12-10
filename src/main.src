@@ -929,6 +929,7 @@ func main() {
 		}
 		system("rmdir " + shq(sdir()+"/log.lock") + " " + shq(sdir()+"/vote.lock") + " 2>/dev/null")
 		sl_recover()
+		system("rmdir " + shq(sdir()+"/check.lock") + " 2>/dev/null")
 		if flag(a, "--log-keep", "") != "" {
 			write_file(sdir()+"/log_keep", flag(a, "--log-keep", ""))
 		}

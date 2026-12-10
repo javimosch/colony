@@ -152,3 +152,40 @@ func mb_start(peers, follow, bootstrap, discard) {
 		q_persist("was_primary", "1")
 	}
 }
+
+// Invariant check for tests (COLONY_HA_CHECK=1): the applied index never goes
+// back, and the logged directories never empty or lose 2+ files in one step
+// (the chaos test deletes at most one at a time). Every change of either is
+// traced with its source; a violation is recorded and the server stops.
+func mb_check(source) {
+	if env("COLONY_HA_CHECK") == "" || !sl_on() {
+		return
+	}
+	for system("mkdir "+shq(sdir()+"/check.lock")+" 2>/dev/null") != 0 {
+		sleep(5)
+	}
+	n := 0
+	for _, d := range sl_dirs() {
+		n = n + len(list_dir(sdir()+"/"+d))
+	}
+	a := parse_int(read_file(sdir() + "/log_applied"))
+	prev := split(read_file(sdir()+"/check_prev"), " ")
+	pa := 0
+	pn := 0
+	if len(prev) == 2 {
+		pa = parse_int(prev[0])
+		pn = parse_int(prev[1])
+	}
+	bad := a < pa || pn-n >= 2
+	if a != pa || n != pn || bad {
+		line := str(now_ms()) + " " + source + " term=" + str(ha_epoch()) + " role=" + ha_role() + " applied " + str(pa) + "->" + str(a) + " files " + str(pn) + "->" + str(n)
+		system("printf '%s\\n' " + shq(line) + " >> " + shq(sdir()+"/check.trace"))
+		write_file(sdir()+"/check_prev", str(a)+" "+str(n))
+		if bad {
+			write_file(sdir()+"/check.violation", line)
+			eprintln("[ha-check] VIOLATION " + line)
+			exit(70)
+		}
+	}
+	system("rmdir " + shq(sdir()+"/check.lock"))
+}

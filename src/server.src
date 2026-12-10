@@ -1750,6 +1750,10 @@ func replica_apply(body) (r) {
 	// freshness of this copy, for votes: (leader's term, leader's clock)
 	write_file(sdir()+"/snap_term", str(rp.epoch))
 	write_file(sdir()+"/snap_stamp", str(rp.stamp))
+	if env("COLONY_HA_CHECK") != "" && sl_on() && sl_lock() {
+		mb_check("mirror sync=" + str(rp.sync))
+		sl_unlock()
+	}
 	if rp.cid != "" && (rp.sync != 1 || parse_int(read_file(sdir()+"/log_applied")) > 0) {
 		q_persist("member_ready", "1")
 	}

@@ -9,14 +9,21 @@ set -u
 C=$(cd "$(dirname "$0")/.." && pwd)/build/colony
 rm -rf -- /tmp/colony-tests/synclog-chaos; mkdir -p /tmp/colony-tests/synclog-chaos; T=/tmp/colony-tests/synclog-chaos
 PIDS=""; REAP=$(cd "$(dirname "$0")" && pwd)/reap
-trap 'kill -CONT $PIDS 2>/dev/null; kill $PIDS 2>/dev/null; "$REAP" "$T"' EXIT
+keep() { rc=$?; kill -CONT $PIDS 2>/dev/null
+  if [ $rc -ne 0 ] || ls $T/*/server/check.violation >/dev/null 2>&1; then
+    for n in A B C; do eval "p=\$PID_$n"; kill -0 $p 2>/dev/null && echo "$n alive" || echo "$n DEAD"; done > $T/alive 2>/dev/null
+    cp -a $T /tmp/colony-tests/chaos-fail-$$; echo "evidence kept in /tmp/colony-tests/chaos-fail-$$"
+  fi
+  kill $PIDS 2>/dev/null; "$REAP" "$T"; }
+trap keep EXIT
+trap 'exit 124' TERM INT
 fails=0; ok() { echo "ok   $1"; }; ko() { echo "FAIL $1"; fails=$((fails+1)); }
 waitfor() { n=$2; i=0; while [ $i -lt $n ]; do eval "$1" && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
-export COLONY_TOKEN=c-$$; unset COLONY_SERVER
+export COLONY_HA_CHECK="${COLONY_HA_CHECK-1}" COLONY_TOKEN=c-$$; unset COLONY_SERVER
 PA=$("$(dirname "$0")/freeport"); PB=$((PA+1)); PC=$((PA+2))
 U() { echo http://127.0.0.1:$1; }
 FL="--lease-ms 700 --election-ms 900-1500 --sync-writes --log-keep 3"
-start() { n=$1; p=$2; shift 2; ps=$(echo "$@" | tr ' ' ','); COLONY_HOME=$T/$n $C serve --port $p --advertise $(U $p) --peers $ps $FL $([ $n = A ] && echo --bootstrap) 2>$T/$n.err & eval "PID_$n=$!"; PIDS="$PIDS $!"; }
+start() { n=$1; p=$2; shift 2; ps=$(echo "$@" | tr ' ' ','); COLONY_HOME=$T/$n $C serve --port $p --advertise $(U $p) --peers $ps $FL $([ $n = A ] && echo --bootstrap) 2>>$T/$n.err & eval "PID_$n=$!"; PIDS="$PIDS $!"; }
 ha() { curl -s -m 1 -H "Authorization: Bearer $COLONY_TOKEN" $(U $1)/v1/ha; }
 f() { ha $1 | python3 -c "import json,sys; d=json.load(sys.stdin); print($2)" 2>/dev/null; }
 prim() { [ "$(f $1 'd["role"]=="primary" and d["lease_ok"]')" = True ]; }
@@ -92,4 +99,5 @@ curl -s -m 5 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $C
 wait $W1 $W2
 n200=0; for x in $d1 $d2; do [ "$(cat $x)" = 200 ] && n200=$((n200+1)); done
 [ $n200 -eq 1 ] && ok "two concurrent deletes of one volume: exactly one wins ($(cat $d1) $(cat $d2))" || ko "deletes: $(cat $d1) $(cat $d2)"
+for n in A B C; do [ -e $T/$n/server/check.violation ] && ko "invariant on $n: $(cat $T/$n/server/check.violation)"; grep -h "bind_failed" $T/$n.err | head -1; done
 [ $fails -eq 0 ] && echo PASS || { echo "$fails failed"; exit 1; }

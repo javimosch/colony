@@ -157,6 +157,11 @@ func sl_snapshot_files() (r) {
 
 // install a leader's snapshot: the guarded state and the log restart at snap_i
 func sl_install(b) {
+	remove(sdir() + "/member_ready")
+	for _, k := range []string{"log_applied", "log_commit", "log_base", "log_base_t"} {
+		q_persist(k, "0")
+	}
+	system("rm -f " + shq(sdir()+"/check_prev"))
 	for _, d := range sl_dirs() {
 		for _, f := range list_dir(sdir() + "/" + d) {
 			remove(sdir() + "/" + d + "/" + f)
@@ -165,12 +170,19 @@ func sl_install(b) {
 	for _, f := range list_dir(sl_logdir()) {
 		remove(sl_logdir() + "/" + f)
 	}
+	if env("COLONY_HA_CRASH_INSTALL") != "" && file_size(sdir()+"/crashed_install") < 0 {
+		// tests: die in the middle of an install, once
+		write_file(sdir()+"/crashed_install", "1")
+		sl_apply_ops([]LOp{b.files[0]})
+		exit(70)
+	}
 	sl_apply_ops(b.files)
 	q_persist("log_base_t", str(b.snap_t))
 	q_persist("log_base", str(b.snap_i))
 	q_persist("log_commit", str(b.snap_i))
 	q_persist("log_applied", str(b.snap_i))
 	q_persist("member_ready", "1")
+	mb_check("install-snapshot snap=" + str(b.snap_i) + " files=" + str(len(b.files)))
 }
 
 func sl_put(e) {
@@ -226,6 +238,7 @@ func sl_apply_upto(c) {
 	if read_int(sdir()+"/log_applied") > 0 {
 		q_persist("member_ready", "1")
 	}
+	mb_check("apply")
 	sl_compact()
 }
 
@@ -253,9 +266,7 @@ func sl_lock() (r) {
 		sleep(15)
 		i = i + 1
 	}
-	// a lock older than any request is a crash leftover: take it over
-	system("rmdir " + shq(d) + " 2>/dev/null")
-	return system("mkdir "+shq(d)+" 2>/dev/null") == 0
+	return false
 }
 
 func sl_unlock() {
@@ -271,7 +282,11 @@ func sl_hdrs() (r) {
 }
 
 // send entries prev+1.. to one peer (catching it up); true when it has them
-func sl_push(url, prev, upto, commit) (r) {
+func sl_push(url, prev, upto, commit, locked) (r) {
+	// the state, the entries and the applied index must be of one instant
+	if !locked && !sl_lock() {
+		return false
+	}
 	ents := []LEnt{}
 	snap := LBatch{ents: []LEnt{}, snap_i: 0, snap_t: 0, files: []LOp{}}
 	if prev < sl_base() {
@@ -288,7 +303,11 @@ func sl_push(url, prev, upto, commit) (r) {
 	pe := sl_get(prev)
 	path := "/v1/append?term=" + str(ha_epoch()) + "&leader=" + url_encode(q_self()) + "&cid=" + mb_cid() + "&prev=" + str(prev) + "&prevt=" + str(pe.t) + "&commit=" + str(commit)
 	snap.ents = ents
-	st, b, err := http_to("slp", "POST", url+path, sl_hdrs(), json(snap), 5)
+	body := json(snap)
+	if !locked {
+		sl_unlock()
+	}
+	st, b, err := http_to("slp", "POST", url+path, sl_hdrs(), body, 5)
 	if err != "" || st != 200 {
 		return false
 	}
@@ -338,7 +357,7 @@ func sl_replicate(e) (r) {
 				return false
 			} else {
 				last := parse_int(q_js(b, ".last"))
-				if last < e.i && sl_push(ps[k], last, e.i, commit) {
+				if last < e.i && sl_push(ps[k], last, e.i, commit, true) {
 					acks = acks + 1
 				}
 			}
@@ -397,7 +416,12 @@ func st_tx_cas(pre, ops) (r) {
 	if !sl_lock() {
 		return "log busy"
 	}
-	if !sl_ready() && len(ops) > 0 && sl_last() > 0 {
+	seed := len(ops) == 1 && ops[0].k == "seed"
+	if seed && sl_last() > 0 {
+		sl_unlock()
+		return ""
+	}
+	if !sl_ready() && len(ops) > 0 && !seed {
 		// the state is only as fresh as the commit index until the no-op commits
 		sl_unlock()
 		return "not ready"
@@ -406,7 +430,14 @@ func st_tx_cas(pre, ops) (r) {
 		sl_unlock()
 		return "conflict"
 	}
-	e := LEnt{t: ha_epoch(), i: sl_last() + 1, ops: ops}
+	body := ops
+	if seed {
+		body = []LOp{LOp{k: "reset", p: "", c: ""}}
+		for _, o := range sl_snapshot_files() {
+			body = append(body, o)
+		}
+	}
+	e := LEnt{t: ha_epoch(), i: sl_last() + 1, ops: body}
 	sl_put(e)
 	if !sl_replicate(e) {
 		sl_unlock()
@@ -443,11 +474,7 @@ func sl_ensure_ready() (r) {
 	if sl_last() == 0 {
 		// --sync-writes turned on over existing state: the first entry carries
 		// the guarded state, so that every server gets what was there before
-		ops := []LOp{LOp{k: "reset", p: "", c: ""}}
-		for _, o := range sl_snapshot_files() {
-			ops = append(ops, o)
-		}
-		if st_tx(ops) != "" {
+		if st_tx([]LOp{LOp{k: "seed", p: "", c: ""}}) != "" {
 			return false
 		}
 	}
@@ -478,7 +505,7 @@ func sl_append(req) (r) {
 	write_file(sdir()+"/leader_url", query(req, "leader"))
 	write_file(sdir()+"/follow", query(req, "leader"))
 	if !sl_lock() {
-		return ok_json("{\"ok\":false,\"term\":" + str(t) + ",\"last\":0}")
+		return ok_json("{\"ok\":false,\"term\":" + str(t) + ",\"last\":" + str(sl_last()) + "}")
 	}
 	prev := parse_int(query(req, "prev"))
 	prevt := parse_int(query(req, "prevt"))

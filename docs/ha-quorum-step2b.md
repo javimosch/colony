@@ -77,3 +77,38 @@ version refused; secrets file modes; helm install with `--sync-writes`.
 
 Static membership (no adding or replacing a server while running), clock
 assumptions, tested on one machine only. Not etcd-level HA.
+
+## The chaos run where one server held 0 of 28 writes
+
+Cause found by keeping every server's state on failure and tracing each change
+of the applied index and logged directories (`COLONY_HA_CHECK=1`).
+
+1. **Double seed (introduced in c95ac63, never in e058c33).** A new primary
+   with an empty log was seeded by every request that arrived at once; each
+   built its copy of the state outside the log lock. A late seed (`reset` +
+   stale or half-written state) was appended after the primary was ready and
+   erased acknowledged writes. Seen in a follower log (seeds at index 1 and 4);
+   `tests/synclog-seed.sh` reproduced it 1 run in 3.
+2. **Unlocked catch-up snapshot (in e058c33).** Heartbeat catch-up read the
+   directories without the lock, so it could send a follower a half-applied
+   state marked as complete. With 1, this is the likely way a server ended at 0.
+   That last link is inferred: the original run kept no state.
+
+Found while chasing it, also fixed:
+
+- An install interrupted by a crash kept its old applied index over partial
+  files (`tests/synclog-install.sh`). An install now zeroes the markers and
+  removes eligibility first.
+- `sl_lock` took over a held lock after 6 s, so a slow install could run beside
+  another writer. It now gives up instead.
+- A busy follower answered `last: 0`, which made the leader send a snapshot.
+
+Still suspected, not fixed:
+
+- A `reset` or install is not atomic for readers on the same server. Followers
+  serve nothing, and a primary is not ready until its seed commits, so none of
+  the readers found should see it.
+- `serve` removes `log.lock` at start, assuming one process per state directory.
+  Nothing enforces that.
+- A server killed with a curl child still running may find its port held by the
+  child on restart and exit with `bind_failed`. Not reproduced.

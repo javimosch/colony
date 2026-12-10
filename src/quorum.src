@@ -188,7 +188,7 @@ func q_lead_round() {
 	// it) is caught up here, not only on the next write
 	n := 0
 	for n+1 < len(behind) {
-		sl_push(ps[behind[n]], behind[n+1], sl_last(), read_int(sdir()+"/log_commit"))
+		sl_push(ps[behind[n]], behind[n+1], sl_last(), read_int(sdir()+"/log_commit"), false)
 		n = n + 2
 	}
 }
@@ -425,6 +425,10 @@ func q_loop() {
 				q_lead_round()
 			} else {
 				tried = q_follow_tick(tried)
+			}
+			if env("COLONY_HA_CHECK") != "" && sl_on() && sl_lock() {
+				mb_check("tick")
+				sl_unlock()
 			}
 		}
 		sleep(250)
