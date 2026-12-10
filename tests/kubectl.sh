@@ -72,9 +72,10 @@ o=$(kubectl exec web-0 -- sh -c 'echo in $(hostname); exit 4' 2>&1); rc=$?; [ "$
 o=$(script -qec "kubectl exec -it web-0 -- sh -c 'tty; exit 6'" /dev/null </dev/null 2>&1); rc=$?
 echo "$o" | grep -q "^/dev/pts/" && [ "$rc" = 6 ] && ok "kubectl exec -it: a pty in the pod, exit code 6" || ko "exec -it: rc=$rc $o"
 # kubectl cp is tar over exec, both ways
+# --no-preserve: without it, copying in fails for a client whose uid is not 1000
 head -c 50000 /dev/urandom > $T/blob; mkdir -p $T/dir/sub; echo deep > $T/dir/sub/f
-kubectl cp $T/blob web-0:/tmp/blob >/dev/null 2>&1 && kubectl cp web-0:/tmp/blob $T/blob.back >/dev/null 2>&1 && cmp -s $T/blob $T/blob.back && ok "kubectl cp to the pod and back: 50 kB identical" || ko "cp: $(kubectl cp $T/blob web-0:/tmp/blob 2>&1)"
-kubectl cp $T/dir web-0:/tmp/dir >/dev/null 2>&1 && [ "$(kubectl exec web-0 -- cat /tmp/dir/sub/f 2>&1)" = deep ] && ok "kubectl cp a directory" || ko "cp dir: $(kubectl exec web-0 -- ls -R /tmp/dir 2>&1)"
+kubectl cp --no-preserve=true $T/blob web-0:/tmp/blob >/dev/null 2>&1 && kubectl cp web-0:/tmp/blob $T/blob.back >/dev/null 2>&1 && cmp -s $T/blob $T/blob.back && ok "kubectl cp to the pod and back: 50 kB identical" || ko "cp: $(kubectl cp --no-preserve=true $T/blob web-0:/tmp/blob 2>&1)"
+kubectl cp --no-preserve=true $T/dir web-0:/tmp/dir >/dev/null 2>&1 && [ "$(kubectl exec web-0 -- cat /tmp/dir/sub/f 2>&1)" = deep ] && ok "kubectl cp a directory" || ko "cp dir: $(kubectl exec web-0 -- ls -R /tmp/dir 2>&1)"
 LP=$("$(dirname "$0")/freeport")
 kubectl exec web-0 -- sh -c 'cd /tmp && echo via-port-forward > pf.html && (setsid python3 -m http.server 7070 --bind 127.0.0.1 >/dev/null 2>&1 &)' >/dev/null 2>&1
 kubectl port-forward pod/web-0 $LP:7070 > $T/pf.out 2>&1 & PF=$!

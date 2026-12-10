@@ -85,6 +85,13 @@ before the lock that protects them (also compare-and-set on a single server);
 and elections that could not be won made a healthy primary step down (now a
 pre-vote).
 
+### Known limitations (not new in this release)
+
+- helm is tested with 3.16.3. A newer helm failed on the CI runner at install
+  (`the body must be a Secret object as JSON`).
+- `kubectl cp` into a pod needs `--no-preserve=true` when your user ID is not
+  1000.
+
 ### WordPress bench
 
 The stock Bitnami `wordpress` chart (WordPress + MariaDB, each in a spore VM),

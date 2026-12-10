@@ -201,6 +201,8 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   cell with a private devpts), sized and resized from kubectl's terminal.
   Scoped tokens need the `edit` role. Pods with `runtime: spore` are not
   supported.
+- helm is tested with 3.16; a newer helm may fail to install (`the body must
+  be a Secret object as JSON`).
 - `helm install`, `upgrade`, `rollback`, `history`, `status`, `list` and
   `uninstall` work (`tests/helm.sh`). helm's release Secrets
   (`sh.helm.release.v1.NAME.vN`) are stored as sent: ConfigMaps, Secrets
@@ -229,6 +231,8 @@ KUBECONFIG=~/.kube/colony kubectl get pods -A
   Without `COLONY_VM_KERNEL`, a container's command runs on the
   node's own binaries, and a container with no command is refused with an
   error naming it and its image.
+- Copying into a pod with `kubectl cp` needs `--no-preserve=true` when your
+  user ID is not 1000 (tar in the pod cannot change ownership).
 - `kubectl cp` works both ways (tar over exec; the pod needs `tar`, which
   the host's `/usr` provides to cell pods).
 - `kubectl port-forward` works (kubectl 1.31 or later, which tunnels
