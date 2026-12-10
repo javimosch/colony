@@ -1088,6 +1088,9 @@ func rollout_json(insts, pods, name) (r) {
 // a stable loopback address per name: services in 127.77/16, instances in
 // 127.78/16. Every 127.x address is local on Linux, so each node's proxy can
 // listen on it without root, like kube-proxy's cluster IPs.
+// Concurrent requests (two nodes' heartbeats) must get the same address: the
+// probe order depends only on the name, `ln` claims a slot atomically with its
+// owner already written, and a slot this name already holds counts as ours.
 func alloc_ip(dir, pre, name) (r) {
 	mkdir(dir + "/net")
 	nf := dir + "/net/" + pre + "-" + name
@@ -1095,17 +1098,29 @@ func alloc_ip(dir, pre, name) (r) {
 	if got != "" {
 		return got
 	}
+	tmp := dir + "/net/.claim-" + to_hex(rand_bytes(8))
+	write_file(tmp, name)
+	found := ""
 	h := crc32(bytes(name)) % 64516
 	for _, k := range upto(64516) {
 		idx := (h + k) % 64516
 		ip := pre + "." + str(idx/254) + "." + str(1+idx%254)
-		if file_size(dir+"/net/ip-"+ip) < 0 {
-			write_file(dir+"/net/ip-"+ip, name)
-			write_file(nf, ip)
-			return ip
+		slot := dir + "/net/ip-" + ip
+		if file_size(slot) < 0 && system("ln "+shq(tmp)+" "+shq(slot)+" 2>/dev/null") != 0 && file_size(slot) < 0 {
+			break
+		}
+		if read_file(slot) == name {
+			found = ip
+			break
 		}
 	}
-	return ""
+	// tmp shares its file with the slot it claimed: unlink before reusing it
+	remove(tmp)
+	if found != "" {
+		write_file(tmp, found)
+		rename(tmp, nf)
+	}
+	return found
 }
 
 func ingress_ok(ig) (r) {
