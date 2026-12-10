@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.12.2 (2026-12-10) — OOMKilled is reported
+
+- Fixed: a pod killed for memory by the kernel's cgroup cap restarted with no
+  reason; `OOMKilled` was recorded only when colony's own 100 ms check killed
+  it first. Needs **cell 1.2.0**; with an older cell nothing changes.
+
 ## v1.12.1 (2026-12-10) — one cluster IP per service
 
 - Fixed: when two nodes' heartbeats arrived together, one service could be

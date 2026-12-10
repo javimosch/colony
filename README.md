@@ -38,7 +38,7 @@ which must be on `PATH` on every node.
 ```sh
 curl -fsSL -o colony https://github.com/javimosch/colony/releases/download/v0.1.0/colony-linux-amd64
 chmod +x colony && sudo mv colony /usr/local/bin/
-# cell: see https://github.com/javimosch/cell/releases (v1.0.0)
+# cell: see https://github.com/javimosch/cell/releases (v1.2.0 or later)
 ```
 
 The release binary is static (6.2 MB, most of it the OpenSSL that machin links
