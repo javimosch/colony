@@ -1055,7 +1055,7 @@ at 30 s (about 17 s in all on a laptop). `tests/conformance.sh` runs
 [cli-spec-conformance](https://github.com/javimosch/cli-spec-conformance)
 (output, guide and daemon specs). `tests/spore.sh` needs /dev/kvm, a kernel and
 the guest initrd, and says so when it skips. CI (`.github/workflows/ci.yml`)
-builds with machin v0.150.0 and runs the conformance check and the suites.
+builds with machin v0.151.0 and runs the conformance check and the suites.
 
 ## Limits (honest)
 - server is a single point of control: no HA. TLS is native (M16), but the node log API is plain HTTP
