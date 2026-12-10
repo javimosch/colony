@@ -5,6 +5,7 @@
 - Fixed: a pod killed for memory by the kernel's cgroup cap restarted with no
   reason; `OOMKilled` was recorded only when colony's own 100 ms check killed
   it first. Needs **cell 1.2.0**; with an older cell nothing changes.
+- Known flaky test, also on v1.12.1: the `tty stdin` check in `tests/kubeexec.sh`.
 
 ## v1.12.1 (2026-12-10) — one cluster IP per service
 
