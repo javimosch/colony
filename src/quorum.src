@@ -147,50 +147,120 @@ func q_set_standby(term, why) {
 	}
 }
 
-// the primary heard from nobody newer: renew the lease by a majority of acks
+// the term this server is leading, or 0. Role and epoch are separate files, so
+// "primary" alone may be read with a newer term that is somebody else's
+func q_leading() (r) {
+	t := read_int(sdir() + "/lead_term")
+	if ha_role() != "primary" || t != ha_epoch() {
+		return 0
+	}
+	return t
+}
+
+// follow a primary of term t: checked and recorded in one step with the votes,
+// so that the term can never go backwards
+func q_adopt(t, why) (r) {
+	if !q_lock() {
+		return false
+	}
+	mine := ha_epoch()
+	r = !(t < mine || ha_role() == "primary" && t == mine)
+	if r {
+		if ha_role() != "standby" {
+			q_set_standby(t, why)
+		}
+		if t > mine {
+			q_persist("epoch", str(t))
+		}
+	}
+	q_unlock()
+}
+
+func q_step_down(t, why) {
+	if q_lock() {
+		q_set_standby(t, why)
+		q_unlock()
+	}
+}
+
+// the primary heard from nobody newer: renew the lease by a majority of acks.
+// The round ends as soon as a majority has answered (and the others had a short
+// chance to): a dead or frozen peer must not stretch the heartbeat period, and
+// nothing here waits for the log lock or for a catch-up.
 func q_lead_round() {
-	t := ha_epoch()
+	t := q_leading()
+	if t == 0 {
+		// a newer term was recorded under us: stop acting as primary
+		if ha_role() == "primary" && read_int(sdir()+"/lead_term") != ha_epoch() {
+			q_step_down(ha_epoch(), "a newer term was recorded")
+		}
+		return
+	}
 	start := now_ms()
 	lp := "&cid=" + mb_cid()
 	if sl_on() {
 		ll := sl_last()
 		lp = lp + "&prev=" + str(ll) + "&prevt=" + str(sl_get(ll).t) + "&commit=" + str(read_int(sdir()+"/log_commit"))
 	}
-	bodies := q_post("beat", "/v1/beat?term="+str(t)+"&leader="+url_encode(q_self())+lp)
-	acks := 1
+	system("find " + shq(home()+"/haq") + " -type f -name 'beat-*' -mmin +1 -delete 2>/dev/null")
+	pre := q_post_start("beat", "/v1/beat?term="+str(t)+"&leader="+url_encode(q_self())+lp, "", "0.5")
 	ps := q_peers()
-	behind := []int{}
-	for k, b := range bodies {
-		if json_valid(b) {
+	acks := 1
+	renewed := false
+	seen := make(map[int]int)
+	for now_ms()-start < 600 {
+		pending := 0
+		for k, _ := range ps {
+			if has(seen, k) {
+				continue
+			}
+			if file_size(pre+"."+str(k)+".done") < 0 {
+				pending = pending + 1
+				continue
+			}
+			seen[k] = 1
+			b := read_file(pre + "." + str(k))
+			if !json_valid(b) {
+				continue
+			}
 			bt := parse_int(q_js(b, ".term"))
 			if contains(b, "\"ok\":true") {
 				acks = acks + 1
 				if sl_on() && parse_int(q_js(b, ".last")) < sl_last() {
-					behind = append(behind, k)
-					behind = append(behind, parse_int(q_js(b, ".last")))
+					q_catch_up_start(ps[k], parse_int(q_js(b, ".last")), k, t)
 				}
 			} else if bt > t {
-				q_set_standby(bt, "a peer is at term "+str(bt))
+				q_step_down(bt, "a peer is at term "+str(bt))
 				return
 			}
 		}
+		if !renewed && acks >= q_need() && ha_epoch() == t {
+			renewed = true
+			write_file(sdir()+"/lease_at", str(start))
+			// the primary's own copy is the freshest there is: stamp it, or after
+			// a restart of the whole group a standby's older copy would outrank it
+			write_file(sdir()+"/snap_term", str(t))
+			write_file(sdir()+"/snap_stamp", str(start))
+		}
+		if pending == 0 || renewed && now_ms()-start >= 100 {
+			return
+		}
+		sleep(10)
 	}
-	// the lease first: catching a follower up (a snapshot can take seconds) must
-	// not delay its renewal
-	if acks >= q_need() {
-		write_file(sdir()+"/lease_at", str(start))
-		// the primary's own copy is the freshest there is: stamp it, or after a
-		// restart of the whole group any standby's older copy would outrank it
-		write_file(sdir()+"/snap_term", str(t))
-		write_file(sdir()+"/snap_stamp", str(start))
+}
+
+// a follower that missed entries (it was down, or a write was not sent to it)
+// is caught up from here, not only on the next write. A snapshot can take
+// seconds: in its own goroutine, one at a time per peer.
+func q_catch_up_start(url, last, k, t) {
+	if system("mkdir "+shq(sdir()+"/push."+str(k)+".lock")+" 2>/dev/null") == 0 {
+		go q_catch_up(url, last, k, t)
 	}
-	// a follower that missed entries (it was down, or a write was not sent to
-	// it) is caught up here, not only on the next write
-	n := 0
-	for n+1 < len(behind) {
-		sl_push(ps[behind[n]], behind[n+1], sl_last(), read_int(sdir()+"/log_commit"), false)
-		n = n + 2
-	}
+}
+
+func q_catch_up(url, last, k, t) {
+	sl_push(url, last, sl_last(), read_int(sdir()+"/log_commit"), false, t)
+	system("rmdir " + shq(sdir()+"/push."+str(k)+".lock") + " 2>/dev/null")
 }
 
 func q_js(b, path) (r) {
@@ -209,15 +279,8 @@ func q_beat(req) (r) {
 		return response("409 Conflict", "application/json", "{\"ok\":false,\"term\":0,\"error\":"+json_quote(why)+"}")
 	}
 	t := parse_int(query(req, "term"))
-	mine := ha_epoch()
-	if t < mine || ha_role() == "primary" && t == mine {
-		return response("409 Conflict", "application/json", "{\"ok\":false,\"term\":"+str(mine)+"}")
-	}
-	if ha_role() != "standby" {
-		q_set_standby(t, "a primary at term "+str(t)+" is heard")
-	}
-	if t > mine {
-		q_persist("epoch", str(t))
+	if !q_adopt(t, "a primary at term "+str(t)+" is heard") {
+		return response("409 Conflict", "application/json", "{\"ok\":false,\"term\":"+str(ha_epoch())+"}")
 	}
 	write_file(sdir()+"/last_beat", str(now_ms()))
 	write_file(sdir()+"/leader_url", query(req, "leader"))
@@ -252,8 +315,20 @@ func q_unlock() {
 }
 
 func q_vote(req) (r) {
-	q_lock()
+	no := ok_json("{\"granted\":false,\"term\":" + str(ha_epoch()) + "}")
+	if !q_lock() {
+		return no
+	}
+	// (not for a pre-vote, which records nothing) wait for an append in progress
+	ll := query(req, "pre") != "1" && sl_on()
+	if ll && !sl_lock() {
+		q_unlock()
+		return no
+	}
 	r = q_vote2(req)
+	if ll {
+		sl_unlock()
+	}
 	q_unlock()
 }
 
@@ -282,33 +357,51 @@ func q_vote2(req) (r) {
 		return ok_json(no)
 	}
 	wasprim := ha_role() == "primary"
-	// a higher term is adopted even when the vote is refused for staleness
-	// (as in Raft): the stale candidate's term must not block the fresher one
-	if t > mine {
-		q_set_standby(t, "a candidate at term "+str(t))
-	}
 	mt := read_int(sdir() + "/snap_term")
 	ms := read_int(sdir() + "/snap_stamp")
 	if wasprim {
 		mt = mine
 		ms = now_ms()
 	}
+	fresh := true
 	if sl_on() && (sl_last() > 0 || parse_int(query(req, "li")) > 0) {
 		// with a log, freshness is (term of the last entry, last index): an
 		// elected leader then holds every committed entry
 		lt := parse_int(query(req, "lt"))
 		li := parse_int(query(req, "li"))
 		mlt := sl_last_term()
-		if lt < mlt || lt == mlt && li < sl_last() {
-			return ok_json(no)
-		}
+		fresh = !(lt < mlt || lt == mlt && li < sl_last())
 	} else if st < mt || st == mt && ss < ms {
+		fresh = false
+	}
+	// a pre-vote asks "would you?": it changes nothing here, so a candidate that
+	// cannot win never raises a term and never makes a live primary step down
+	if query(req, "pre") == "1" {
+		return ok_json("{\"granted\":" + sl_bool(fresh) + ",\"term\":" + str(mine) + "}")
+	}
+	// a higher term is adopted even when the vote is refused for staleness
+	// (as in Raft): the stale candidate's term must not block the fresher one
+	if t > mine {
+		q_set_standby(t, "a candidate at term "+str(t))
+	}
+	if !fresh {
 		return ok_json(no)
 	}
 	q_persist("voted", str(t)+" "+query(req, "cand"))
 	q_set_standby(t, "voted for "+query(req, "cand")+" at term "+str(t))
 	write_file(sdir()+"/last_beat", str(now_ms()))
 	return ok_json("{\"granted\":true,\"term\":" + str(t) + "}")
+}
+
+// how many would vote (or voted) for us at term t, ourselves included
+func q_ask_votes(t, extra) (r) {
+	bodies := q_post("vote", "/v1/vote?term="+str(t)+"&cand="+url_encode(q_self())+"&st="+str(read_int(sdir()+"/snap_term"))+"&ss="+str(read_int(sdir()+"/snap_stamp"))+"&cid="+mb_cid()+extra+"&lt="+str(sl_last_term())+"&li="+str(sl_last()))
+	r = 1
+	for _, b := range bodies {
+		if json_valid(b) && contains(b, "\"granted\":true") {
+			r = r + 1
+		}
+	}
 }
 
 // the election: persist the new term and our own vote first, then ask
@@ -324,26 +417,39 @@ func q_elect() {
 	if mb_forming() {
 		fm = "1"
 	}
+	// pre-vote first: only a candidate a majority would elect raises the term
+	if q_ask_votes(ha_epoch()+1, "&forming="+fm+"&sync="+sy+"&pre=1") < q_need() {
+		return
+	}
 	q_lock()
 	t := ha_epoch() + 1
 	q_persist("epoch", str(t))
 	q_persist("voted", str(t)+" "+q_self())
 	q_unlock()
-	bodies := q_post("vote", "/v1/vote?term="+str(t)+"&cand="+url_encode(q_self())+"&st="+str(read_int(sdir()+"/snap_term"))+"&ss="+str(read_int(sdir()+"/snap_stamp"))+"&cid="+mb_cid()+"&forming="+fm+"&sync="+sy+"&lt="+str(sl_last_term())+"&li="+str(sl_last()))
-	votes := 1
-	for _, b := range bodies {
-		if json_valid(b) && contains(b, "\"granted\":true") {
-			votes = votes + 1
+	votes := q_ask_votes(t, "&forming="+fm+"&sync="+sy)
+	if votes >= q_need() && q_lock() {
+		// nothing newer may have been recorded while we were asking
+		won := ha_epoch() == t
+		if won {
+			write_file(sdir()+"/lead_term", str(t))
+			write_file(sdir()+"/lease_at", str(now_ms()))
+			write_file(sdir()+"/role", "primary")
+			write_file(sdir()+"/follow", "")
 		}
-	}
-	if votes >= q_need() && ha_epoch() == t {
-		write_file(sdir()+"/lease_at", str(now_ms()))
-		write_file(sdir()+"/role", "primary")
-		write_file(sdir()+"/follow", "")
+		q_unlock()
+		if !won {
+			return
+		}
 		emit_event(sdir(), "Warning", "Promoted", "server", "now primary at term "+str(t)+" (elected by "+str(votes)+" of "+str(len(q_peers())+1)+")")
 		// the no-op: commits older-term entries and gives the true commit index
-		sl_ensure_ready()
+		// heartbeats first, so that the others do not time out while we seed
+		q_lead_round()
+		go q_make_ready()
 	}
+}
+
+func q_make_ready() {
+	sl_ensure_ready()
 }
 
 // a random number in [0, n) from the system's random bytes

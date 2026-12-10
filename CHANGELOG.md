@@ -13,7 +13,8 @@ What it guarantees, while a majority of the servers is up and reachable by each
 other:
 
 - **One primary per term.** A server that cannot reach a majority never
-  promotes. Votes are persisted before they are answered and a voter never
+  promotes (it first asks whether it would win, so it does not disturb a
+  working primary). Votes are persisted before they are answered and a voter never
   grants one term twice.
 - **A stale primary does not serve.** The lease is checked on every request, so
   a primary that was frozen past its lease refuses its first request when it

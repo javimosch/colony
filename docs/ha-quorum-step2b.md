@@ -112,3 +112,42 @@ Still suspected, not fixed:
   Nothing enforces that.
 - A server killed with a curl child still running may find its port held by the
   child on restart and exit with `bind_failed`. Not reproduced.
+
+## Election churn
+
+Measured with the same load on every build (3 servers, lease 700 ms, election
+900-1500 ms, a follower frozen and the primary killed three times per run),
+builds alternated. `e058c33` already held 7 to 9 elections per run more than
+the kills required, and 9b23cd2 about 13.
+
+Cause: a frozen or restarted follower raised the term before knowing whether it
+could win; voters refused it, but the primary then saw the higher term and
+stepped down, repeatedly. Fixed with a pre-vote: nothing changes anywhere
+unless a majority would vote. Also, a heartbeat round now ends once a majority
+has answered, catch-up runs in its own goroutine, and a follower never waits
+for the log lock before answering.
+
+A new group takes about 4 s to serve its first request (1.5 s before); only the
+creator can campaign. Not investigated.
+
+## Audit: decisions made outside the lock
+
+Fixed:
+
+| Path | Race |
+|---|---|
+| write (`st_tx_cas`) | role checked before waiting for the lock: a deposed primary appended under the new primary's term |
+| append (follower) | sender's term checked before the lock: an old primary's entries taken and acknowledged |
+| vote | log compared while an append could be changing it |
+| catch-up, heartbeat | sent with whatever term was current, also by a deposed node |
+| election win, term adoption | recorded without the vote lock: the term could go backwards |
+| state mirror | an older copy could lower the stored term |
+| compare-and-set without `--sync-writes` | no lock at all (also affects a single server) |
+
+A leadership now has one term (`lead_term`), required by every primary action.
+None of these were seen failing; they come from reading the code, and no test
+forces them.
+
+Left as is: cluster id adoption takes no lock (two groups beating one empty
+server at the same instant), and `ha_promote` in `--follow` mode is by timeout
+by design.

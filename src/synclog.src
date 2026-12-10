@@ -282,9 +282,15 @@ func sl_hdrs() (r) {
 }
 
 // send entries prev+1.. to one peer (catching it up); true when it has them
-func sl_push(url, prev, upto, commit, locked) (r) {
+func sl_push(url, prev, upto, commit, locked, term) (r) {
 	// the state, the entries and the applied index must be of one instant
 	if !locked && !sl_lock() {
+		return false
+	}
+	if q_leading() != term {
+		if !locked {
+			sl_unlock()
+		}
 		return false
 	}
 	ents := []LEnt{}
@@ -301,7 +307,7 @@ func sl_push(url, prev, upto, commit, locked) (r) {
 		i = i + 1
 	}
 	pe := sl_get(prev)
-	path := "/v1/append?term=" + str(ha_epoch()) + "&leader=" + url_encode(q_self()) + "&cid=" + mb_cid() + "&prev=" + str(prev) + "&prevt=" + str(pe.t) + "&commit=" + str(commit)
+	path := "/v1/append?term=" + str(term) + "&leader=" + url_encode(q_self()) + "&cid=" + mb_cid() + "&prev=" + str(prev) + "&prevt=" + str(pe.t) + "&commit=" + str(commit)
 	snap.ents = ents
 	body := json(snap)
 	if !locked {
@@ -353,11 +359,11 @@ func sl_replicate(e) (r) {
 			if contains(b, "\"ok\":true") && parse_int(q_js(b, ".last")) >= e.i {
 				acks = acks + 1
 			} else if parse_int(q_js(b, ".term")) > e.t {
-				q_set_standby(parse_int(q_js(b, ".term")), "a peer is at a higher term")
+				q_step_down(parse_int(q_js(b, ".term")), "a peer is at a higher term")
 				return false
 			} else {
 				last := parse_int(q_js(b, ".last"))
-				if last < e.i && sl_push(ps[k], last, e.i, commit, true) {
+				if last < e.i && sl_push(ps[k], last, e.i, commit, true, e.t) {
 					acks = acks + 1
 				}
 			}
@@ -404,10 +410,16 @@ func op_eq(p, c) (r) {
 
 func st_tx_cas(pre, ops) (r) {
 	if !sl_on() {
+		// compare-and-set needs the lock with or without a log
+		if !sl_lock() {
+			return "log busy"
+		}
 		if !sl_pre_ok(pre) {
+			sl_unlock()
 			return "conflict"
 		}
 		sl_apply_ops(ops)
+		sl_unlock()
 		return ""
 	}
 	if ha_role() != "primary" || !q_lease_ok() {
@@ -415,6 +427,12 @@ func st_tx_cas(pre, ops) (r) {
 	}
 	if !sl_lock() {
 		return "log busy"
+	}
+	// asked again under the lock: we may have been deposed while waiting
+	term := q_leading()
+	if term == 0 || !q_lease_ok() {
+		sl_unlock()
+		return "not the primary"
 	}
 	seed := len(ops) == 1 && ops[0].k == "seed"
 	if seed && sl_last() > 0 {
@@ -437,13 +455,13 @@ func st_tx_cas(pre, ops) (r) {
 			body = append(body, o)
 		}
 	}
-	e := LEnt{t: ha_epoch(), i: sl_last() + 1, ops: body}
+	e := LEnt{t: term, i: sl_last() + 1, ops: body}
 	sl_put(e)
 	if !sl_replicate(e) {
 		sl_unlock()
 		return "no majority"
 	}
-	if ha_role() != "primary" || ha_epoch() != e.t {
+	if q_leading() != e.t {
 		sl_unlock()
 		return "stepped down"
 	}
@@ -491,21 +509,20 @@ func sl_append(req) (r) {
 		return response("409 Conflict", "application/json", "{\"ok\":false,\"term\":0,\"error\":"+json_quote(why)+"}")
 	}
 	t := parse_int(query(req, "term"))
-	mine := ha_epoch()
-	if t < mine || ha_role() == "primary" && t == mine {
-		return response("409 Conflict", "application/json", "{\"ok\":false,\"term\":"+str(mine)+"}")
-	}
-	if ha_role() != "standby" {
-		q_set_standby(t, "a primary at term "+str(t)+" is heard")
-	}
-	if t > mine {
-		q_persist("epoch", str(t))
+	if !q_adopt(t, "a primary at term "+str(t)+" is heard") {
+		return response("409 Conflict", "application/json", "{\"ok\":false,\"term\":"+str(ha_epoch())+"}")
 	}
 	write_file(sdir()+"/last_beat", str(now_ms()))
 	write_file(sdir()+"/leader_url", query(req, "leader"))
 	write_file(sdir()+"/follow", query(req, "leader"))
 	if !sl_lock() {
 		return ok_json("{\"ok\":false,\"term\":" + str(t) + ",\"last\":" + str(sl_last()) + "}")
+	}
+	// asked again under the lock: a newer term may have arrived while waiting,
+	// and an older primary's entries must be neither taken nor acknowledged
+	if ha_epoch() != t {
+		sl_unlock()
+		return response("409 Conflict", "application/json", "{\"ok\":false,\"term\":"+str(ha_epoch())+"}")
 	}
 	prev := parse_int(query(req, "prev"))
 	prevt := parse_int(query(req, "prevt"))
@@ -570,7 +587,9 @@ func sl_beat_commit(req) {
 	}
 	prev := parse_int(query(req, "prev"))
 	prevt := parse_int(query(req, "prevt"))
-	if prev <= 0 || !sl_lock() {
+	// no waiting here: the heartbeat's answer is what keeps the leader's lease.
+	// A busy log is committed on a later beat
+	if prev <= 0 || system("mkdir "+shq(sdir()+"/log.lock")+" 2>/dev/null") != 0 {
 		return
 	}
 	pe := sl_get(prev)

@@ -1692,6 +1692,9 @@ func replica_apply(body) (r) {
 		return false
 	}
 	rp := parse(body, Replica{})
+	if q_on() && rp.epoch < ha_epoch() {
+		return false
+	}
 	if mb_cid() != rp.cid && (q_on() || mb_cid() != "" && rp.cid != "") {
 		return false
 	}
