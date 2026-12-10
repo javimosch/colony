@@ -170,6 +170,7 @@ func sl_install(b) {
 	q_persist("log_base", str(b.snap_i))
 	q_persist("log_commit", str(b.snap_i))
 	q_persist("log_applied", str(b.snap_i))
+	q_persist("member_ready", "1")
 }
 
 func sl_put(e) {
@@ -198,6 +199,14 @@ func op_del(p) (r) {
 // entry (after a crash between apply and the applied marker) is harmless
 func sl_apply_ops(ops) {
 	for _, o := range ops {
+		if o.k == "reset" {
+			for _, d := range sl_dirs() {
+				for _, f := range list_dir(sdir() + "/" + d) {
+					remove(sdir() + "/" + d + "/" + f)
+				}
+			}
+			continue
+		}
 		segs := split(o.p, "/")
 		if len(segs) != 2 || !sl_is_dir(segs[0]) || !ha_name_ok(segs[1]) {
 			continue
@@ -214,6 +223,9 @@ func sl_apply_ops(ops) {
 
 func sl_apply_upto(c) {
 	sl_apply_upto2(c)
+	if read_int(sdir()+"/log_applied") > 0 {
+		q_persist("member_ready", "1")
+	}
 	sl_compact()
 }
 
@@ -274,7 +286,7 @@ func sl_push(url, prev, upto, commit) (r) {
 		i = i + 1
 	}
 	pe := sl_get(prev)
-	path := "/v1/append?term=" + str(ha_epoch()) + "&leader=" + url_encode(q_self()) + "&prev=" + str(prev) + "&prevt=" + str(pe.t) + "&commit=" + str(commit)
+	path := "/v1/append?term=" + str(ha_epoch()) + "&leader=" + url_encode(q_self()) + "&cid=" + mb_cid() + "&prev=" + str(prev) + "&prevt=" + str(pe.t) + "&commit=" + str(commit)
 	snap.ents = ents
 	st, b, err := http_to("slp", "POST", url+path, sl_hdrs(), json(snap), 5)
 	if err != "" || st != 200 {
@@ -298,7 +310,7 @@ func sl_replicate(e) (r) {
 	bf := d + "/appbody-" + str(e.i)
 	system("umask 077 && : > " + shq(bf))
 	write_file(bf, json(LBatch{ents: []LEnt{e}, snap_i: 0, snap_t: 0, files: []LOp{}}))
-	path := "/v1/append?term=" + str(e.t) + "&leader=" + url_encode(q_self()) + "&prev=" + str(e.i-1) + "&prevt=" + str(pe.t) + "&commit=" + str(commit)
+	path := "/v1/append?term=" + str(e.t) + "&leader=" + url_encode(q_self()) + "&cid=" + mb_cid() + "&prev=" + str(e.i-1) + "&prevt=" + str(pe.t) + "&commit=" + str(commit)
 	pre := q_post_start("app", path, bf, "1")
 	ps := q_peers()
 	acks := 1
@@ -385,7 +397,7 @@ func st_tx_cas(pre, ops) (r) {
 	if !sl_lock() {
 		return "log busy"
 	}
-	if !sl_ready() && len(ops) > 0 {
+	if !sl_ready() && len(ops) > 0 && sl_last() > 0 {
 		// the state is only as fresh as the commit index until the no-op commits
 		sl_unlock()
 		return "not ready"
@@ -428,11 +440,29 @@ func sl_ensure_ready() (r) {
 	if !sl_on() || ha_role() != "primary" || sl_ready() {
 		return true
 	}
+	if sl_last() == 0 {
+		// --sync-writes turned on over existing state: the first entry carries
+		// the guarded state, so that every server gets what was there before
+		ops := []LOp{LOp{k: "reset", p: "", c: ""}}
+		for _, o := range sl_snapshot_files() {
+			ops = append(ops, o)
+		}
+		if st_tx(ops) != "" {
+			return false
+		}
+	}
 	return st_tx([]LOp{}) == ""
 }
 
 // POST /v1/append?term&leader&prev&prevt&commit  body {"ents":[...]}
 func sl_append(req) (r) {
+	why := mb_accept(query(req, "cid"))
+	if why == "" && !sl_on() {
+		why = "this server was started without --sync-writes"
+	}
+	if why != "" {
+		return response("409 Conflict", "application/json", "{\"ok\":false,\"term\":0,\"error\":"+json_quote(why)+"}")
+	}
 	t := parse_int(query(req, "term"))
 	mine := ha_epoch()
 	if t < mine || ha_role() == "primary" && t == mine {

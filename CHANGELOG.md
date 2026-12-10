@@ -26,6 +26,23 @@ other:
   commits.
 - **503 on a guarded write means "unknown"**, not "failed": the entry may still
   be finished by the next leader. Retry; the operations are idempotent.
+- **Joining never destroys a server's own state.** A group is created by one
+  server started once with `--bootstrap`; its state becomes the group's. Any
+  other server that holds state and is not a member refuses to start (or, if its
+  leader is of another group, refuses to follow it) and keeps its files.
+  `--discard-state` joins anyway and *moves* the old state to
+  `<state>/aside/`. A server that holds no copy of the group's state cannot
+  vote or campaign. Before a mirror overwrites what a server wrote as primary,
+  or deletes half or more of what it holds (a primary that lost its disk), a copy
+  is saved to `<state>/aside/` (the last five are kept; they contain secrets).
+- **Turning `--sync-writes` on later** puts the leader's existing volume
+  bindings in the log, and every server ends up with exactly those. The leader is
+  the server with the freshest copy. Use the same setting on every server:
+  servers that differ do not vote for each other.
+
+Changed for `--follow` (released behaviour): a server with state of its own that
+has never been a standby now refuses to follow. This includes an old primary
+being turned into a standby after a failover: add `--discard-state`.
 
 What it does NOT guarantee:
 

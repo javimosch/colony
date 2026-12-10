@@ -1,0 +1,154 @@
+// HA membership (docs/ha-quorum-step2b.md, item 0): joining must never destroy
+// a server's own state.
+//
+//  - A --peers group has a cluster id. It is created by exactly one server,
+//    started once with --bootstrap (that one may hold state: it is the group's
+//    state). Servers without the id never campaign; an EMPTY one adopts the id
+//    of the first leader it hears. A server with state of its own and no id (or
+//    another id) refuses.
+//  - A server campaigns only once it has copied the group's state.
+//  - Before a mirror can overwrite what this server wrote as primary, or delete
+//    half or more of what it holds, a copy goes to <state>/aside/.
+//  - --discard-state moves the server's state aside (never deletes it).
+
+// the directories holding state of record (not derived from nodes)
+func mb_dirs() (r) {
+	r = []string{}
+	for _, d := range sort(list_dir(sdir())) {
+		if d != "nodes" && d != "log" && d != "aside" && d != "assign" && d != "reason" && d != "lost" && !has_suffix_s(d, ".lock") && is_dir(sdir()+"/"+d) {
+			r = append(r, d)
+		}
+	}
+}
+
+func mb_has_state() (r) {
+	for _, d := range mb_dirs() {
+		if len(list_dir(sdir()+"/"+d)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func mb_cid() (r) {
+	return trim(read_file(sdir() + "/cluster_id"))
+}
+
+func mb_bootstrap() {
+	if mb_cid() == "" {
+		q_persist("cluster_id", to_hex(rand_bytes(12)))
+		q_persist("member_ready", "1")
+		q_persist("creator", "1")
+	}
+}
+
+// the creator forming its group: it has never followed anyone. Only then may a
+// server that holds no copy of the state yet count towards its majority
+func mb_forming() (r) {
+	return file_size(sdir()+"/creator") >= 0 && file_size(sdir()+"/synced_at") < 0
+}
+
+// "" when this server may follow a leader of cluster cid (adopting it if empty)
+func mb_accept(cid) (r) {
+	if cid == "" {
+		return "the leader has no cluster id (an older colony?)"
+	}
+	mine := mb_cid()
+	if mine == cid {
+		return ""
+	}
+	if mine != "" {
+		return "this server belongs to another cluster"
+	}
+	if mb_has_state() {
+		return "this server holds state of its own and is not a member"
+	}
+	q_persist("cluster_id", cid)
+	return ""
+}
+
+// A voter counts only if it holds a copy of this group's state: a new, wiped or
+// replaced server holds nothing to compare with, and its vote could put an old
+// copy in charge. The exception is the group being formed.
+func mb_may_vote(cid, forming) (r) {
+	mine := mb_cid()
+	if cid == "" {
+		return false
+	}
+	if mine == cid && file_size(sdir()+"/member_ready") >= 0 {
+		return true
+	}
+	return forming && (mine == cid || mine == "" && !mb_has_state())
+}
+
+// only a member holding a copy of the group's state may lead it
+func mb_may_campaign() (r) {
+	return mb_cid() != "" && file_size(sdir()+"/member_ready") >= 0
+}
+
+// copy (move=false) or move the state into <state>/aside/<kind>-<time>; ""
+// on success. Callers must not delete or overwrite anything if this fails.
+func mb_aside(move) (r) {
+	kind := "copy"
+	op := "cp -a "
+	if move {
+		kind = "discarded"
+		op = "mv "
+	}
+	d := sdir() + "/aside/" + kind + "-" + str(now_ms())
+	if system("umask 077 && mkdir -p "+shq(d)) != 0 {
+		return "cannot create " + d
+	}
+	names := mb_dirs()
+	if move {
+		for _, x := range []string{"log", "log_base", "log_base_t", "log_commit", "log_applied", "sl_ready", "cluster_id", "member_ready", "creator", "synced_at", "snap_term", "snap_stamp"} {
+			if is_dir(sdir()+"/"+x) || file_size(sdir()+"/"+x) >= 0 {
+				names = append(names, x)
+			}
+		}
+	}
+	for _, x := range names {
+		if system(op+shq(sdir()+"/"+x)+" "+shq(d+"/"+x)) != 0 {
+			return "cannot save " + x + " to " + d
+		}
+	}
+	// keep the five newest copies; what --discard-state moved is never removed
+	cs := []string{}
+	for _, x := range sort(list_dir(sdir() + "/aside")) {
+		if has_prefix(x, "copy-") {
+			cs = append(cs, x)
+		}
+	}
+	i := 0
+	for i < len(cs)-5 {
+		system("rm -rf -- " + shq(sdir()+"/aside/"+cs[i]))
+		i = i + 1
+	}
+	emit_event(sdir(), "Warning", "StateSetAside", "server", "state saved to "+d)
+	return ""
+}
+
+// at start of an HA server: refuse (with the way out) rather than overwrite
+func mb_start(peers, follow, bootstrap, discard) {
+	if peers == "" && follow == "" {
+		return
+	}
+	if discard && mb_has_state() {
+		err := mb_aside(true)
+		if err != "" {
+			die(80, "state_not_saved", err, "free disk space or move the state directory yourself")
+		}
+	}
+	if peers != "" {
+		if bootstrap {
+			mb_bootstrap()
+		} else if mb_cid() == "" && mb_has_state() {
+			die(80, "not_a_member", "this server holds state of its own ("+sdir()+") and is not a member of a --peers group: joining would replace it", "if this server's state is the one to keep, start it with --bootstrap (once, before the others join); to join an existing group and set this state aside, add --discard-state")
+		}
+	} else if mb_has_state() && file_size(sdir()+"/synced_at") < 0 {
+		die(80, "not_a_standby", "this server holds state of its own ("+sdir()+") and has never been a standby: --follow would replace it", "to follow and set this state aside, add --discard-state")
+	}
+	if ha_role() == "primary" {
+		q_persist("was_primary", "1")
+	}
+}

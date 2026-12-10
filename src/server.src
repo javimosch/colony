@@ -1637,7 +1637,7 @@ func ha_promote(why) {
 func ha_dirs() (r) {
 	r = []string{}
 	for _, d := range sort(list_dir(sdir())) {
-		if is_dir(sdir()+"/"+d) && !is_symlink(sdir()+"/"+d) && d != "nodes" && d != "log" && !(sl_on() && sl_is_dir(d)) && ha_name_ok(d) {
+		if is_dir(sdir()+"/"+d) && !is_symlink(sdir()+"/"+d) && d != "nodes" && d != "log" && d != "aside" && !(sl_on() && sl_is_dir(d)) && ha_name_ok(d) {
 			r = append(r, d)
 		}
 	}
@@ -1664,11 +1664,17 @@ type RFile struct {
 type Replica struct {
 	epoch int
 	stamp int
+	cid string
+	sync int
 	files []RFile
 }
 
 func replica_json() (r) {
-	rp := Replica{epoch: ha_epoch(), stamp: now_ms(), files: []RFile{}}
+	sy := 0
+	if sl_on() {
+		sy = 1
+	}
+	rp := Replica{epoch: ha_epoch(), stamp: now_ms(), cid: mb_cid(), sync: sy, files: []RFile{}}
 	for _, d := range ha_dirs() {
 		for _, f := range list_dir(sdir() + "/" + d) {
 			p := sdir() + "/" + d + "/" + f
@@ -1686,6 +1692,36 @@ func replica_apply(body) (r) {
 		return false
 	}
 	rp := parse(body, Replica{})
+	if mb_cid() != rp.cid && (q_on() || mb_cid() != "" && rp.cid != "") {
+		return false
+	}
+	// the guarded directories of a --sync-writes leader travel by its log, not
+	// here: never delete them for being absent from the copy
+	logged := rp.sync == 1
+	// save what is about to be lost: what this server wrote as primary, or a
+	// mirror that would delete half or more of what it holds (a wiped primary)
+	have := 0
+	gone := 0
+	names := make(map[string]int)
+	for _, x := range rp.files {
+		names[x.d+"/"+x.f] = 1
+	}
+	for _, d := range mb_dirs() {
+		if !(logged && sl_is_dir(d)) {
+			for _, f := range list_dir(sdir() + "/" + d) {
+				have = have + 1
+				if !has(names, d+"/"+f) {
+					gone = gone + 1
+				}
+			}
+		}
+	}
+	if file_size(sdir()+"/was_primary") >= 0 || gone > 0 && gone*2 >= have {
+		if mb_aside(false) != "" {
+			return false
+		}
+		remove(sdir() + "/was_primary")
+	}
 	want := make(map[string]int)
 	for _, x := range rp.files {
 		if !ha_name_ok(x.d) || !ha_name_ok(x.f) || x.d == "nodes" {
@@ -1705,7 +1741,7 @@ func replica_apply(body) (r) {
 	for _, d := range ha_dirs() {
 		for _, f := range list_dir(sdir() + "/" + d) {
 			p := sdir() + "/" + d + "/" + f
-			if !has(want, d+"/"+f) && !is_dir(p) {
+			if !has(want, d+"/"+f) && !is_dir(p) && !(logged && sl_is_dir(d)) {
 				remove(p)
 			}
 		}
@@ -1714,6 +1750,9 @@ func replica_apply(body) (r) {
 	// freshness of this copy, for votes: (leader's term, leader's clock)
 	write_file(sdir()+"/snap_term", str(rp.epoch))
 	write_file(sdir()+"/snap_stamp", str(rp.stamp))
+	if rp.cid != "" && (rp.sync != 1 || parse_int(read_file(sdir()+"/log_applied")) > 0) {
+		q_persist("member_ready", "1")
+	}
 	return true
 }
 

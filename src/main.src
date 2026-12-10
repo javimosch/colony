@@ -255,7 +255,7 @@ func help_json() (r) {
 		"\"uninstall\":{\"args\":[],\"flags\":[\"--prefix <dir>\"],\"auth\":false}," +
 		"\"nodes\":{\"args\":[],\"flags\":[],\"auth\":true}," +
 		"\"agent\":{\"args\":[],\"flags\":[\"--once\",\"--interval <ms>\",\"--svc-host <ip>\",\"--ingress-port <p> (default 0 = off)\"],\"auth\":false}," +
-		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\",\"--tls-cert <pem>\",\"--tls-key <pem>\",\"--follow <url> (standby)\",\"--promote-after-ms <n>\",\"--peers <url,url> (the other voters: majority election)\",\"--advertise <url> (this server, as the others reach it)\",\"--lease-ms <n> (default 2000)\",\"--election-ms <min-max> (default 3000-5000)\",\"--sync-writes (volume placement acknowledged by a majority; needs --peers)\",\"--log-keep <n> (entries kept after compaction, default 100)\"],\"auth\":true}," +
+		"\"serve\":{\"args\":[],\"flags\":[\"--host <h> (default 127.0.0.1)\",\"--port <p> (default 7470)\",\"--tls-cert <pem>\",\"--tls-key <pem>\",\"--follow <url> (standby)\",\"--promote-after-ms <n>\",\"--peers <url,url> (the other voters: majority election)\",\"--advertise <url> (this server, as the others reach it)\",\"--lease-ms <n> (default 2000)\",\"--election-ms <min-max> (default 3000-5000)\",\"--sync-writes (volume placement acknowledged by a majority; needs --peers)\",\"--log-keep <n> (entries kept after compaction, default 100)\",\"--bootstrap (once, on the one server that creates the --peers group; its state becomes the group's)\",\"--discard-state (move this server's own state aside before joining or following)\"],\"auth\":true}," +
 		"\"daemon\":{\"args\":[\"start|stop|status\"],\"flags\":[\"--host <h>\",\"--port <p>\"],\"auth\":false}," +
 		"\"node\":{\"args\":[],\"flags\":[\"--name <n>\",\"--addr <ip>\",\"--svc-host <ip>\",\"--interval <ms>\",\"--mem-capacity <size>\",\"--cpu-capacity <cores>\",\"--ingress-port <p> (default 0 = off)\",\"--label <k=v> (repeatable)\",\"--taint <k=v:NoSchedule|NoExecute> (repeatable)\",\"--api-port <p> (default 7471, 0 = off)\"],\"auth\":true}," +
 		"\"guide\":{\"args\":[],\"flags\":[\"--human\"],\"auth\":false}," +
@@ -931,6 +931,15 @@ func main() {
 		sl_recover()
 		if flag(a, "--log-keep", "") != "" {
 			write_file(sdir()+"/log_keep", flag(a, "--log-keep", ""))
+		}
+		boot := has_arg(a, "--bootstrap")
+		if boot && pe == "" {
+			die(80, "invalid_arguments", "--bootstrap needs --peers", "colony serve --peers ... --advertise ... --bootstrap")
+		}
+		mb_start(pe, fu, boot, has_arg(a, "--discard-state"))
+		if !sw {
+			// writes made without the log are not in it: start a fresh one next time
+			system("rm -rf -- " + shq(sdir()+"/log") + " " + shq(sdir()+"/log_base") + " " + shq(sdir()+"/log_base_t") + " " + shq(sdir()+"/log_commit") + " " + shq(sdir()+"/log_applied") + " " + shq(sdir()+"/sl_ready"))
 		}
 		write_file(sdir()+"/peers", pe)
 		write_file(sdir()+"/advertise", flag(a, "--advertise", ""))

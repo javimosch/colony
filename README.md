@@ -360,6 +360,8 @@ colony ha                       # role and epoch of each listed server
 colony promote http://ctl2:7470 # take over by hand
 ```
 
+- **Old primary as standby:** a server with state that was never a standby
+  refuses `--follow`; add `--discard-state` (the state is moved aside).
 - **Copying state:** a standby copies the primary's state every 500 ms:
   pods, assignments, volume bindings, secrets (kept owner-only), tokens,
   quotas, access and addresses. It answers everything else with 503. Both
@@ -391,12 +393,18 @@ volume placement; everything else is still async (the last ~500 ms may be lost)
 and this is not etcd-level HA.
 
 ```sh
-# on each of ctl1..ctl3 (own URL in --advertise, the other two in --peers):
+# on each of ctl1..ctl3 (own URL in --advertise, the other two in --peers).
+# The FIRST time, add --bootstrap on one server only: the one whose state to
+# keep (ctl1 when upgrading a single server). Start the others empty.
 colony serve --port 7470 --advertise http://ctl1:7470 --peers http://ctl2:7470,http://ctl3:7470
 export COLONY_SERVER=http://ctl1:7470,http://ctl2:7470,http://ctl3:7470
 colony ha                       # role, term, lease and warnings of each server
 ```
 
+- **Joining:** nothing is ever overwritten without saying so. A server with
+  state of its own that is not a member refuses to start; `--discard-state`
+  moves that state to `<state>/aside/` and joins. If every server of a group
+  loses its disk but one new one, it has no copy of the state and will not lead.
 - **Election:** the servers elect one primary by majority, with terms (the
   epoch) and votes that survive a restart. A server never promotes without a
   majority, so a server cut off from the others stays a standby however long

@@ -16,7 +16,7 @@ export COLONY_TOKEN=c-$$; unset COLONY_SERVER
 PA=$("$(dirname "$0")/freeport"); PB=$((PA+1)); PC=$((PA+2))
 U() { echo http://127.0.0.1:$1; }
 FL="--lease-ms 700 --election-ms 900-1500 --sync-writes --log-keep 3"
-start() { n=$1; p=$2; shift 2; ps=$(echo "$@" | tr ' ' ','); COLONY_HOME=$T/$n $C serve --port $p --advertise $(U $p) --peers $ps $FL 2>$T/$n.err & eval "PID_$n=$!"; PIDS="$PIDS $!"; }
+start() { n=$1; p=$2; shift 2; ps=$(echo "$@" | tr ' ' ','); COLONY_HOME=$T/$n $C serve --port $p --advertise $(U $p) --peers $ps $FL $([ $n = A ] && echo --bootstrap) 2>$T/$n.err & eval "PID_$n=$!"; PIDS="$PIDS $!"; }
 ha() { curl -s -m 1 -H "Authorization: Bearer $COLONY_TOKEN" $(U $1)/v1/ha; }
 f() { ha $1 | python3 -c "import json,sys; d=json.load(sys.stdin); print($2)" 2>/dev/null; }
 prim() { [ "$(f $1 'd["role"]=="primary" and d["lease_ok"]')" = True ]; }
@@ -28,7 +28,7 @@ name_of() { case $1 in $PA) echo A ;; $PB) echo B ;; *) echo C ;; esac; }
 others() { for p in $PA $PB $PC; do [ $p != $1 ] && echo $p; done; }
 peers_of() { others $1 | while read q; do U $q; done | tr '\n' ' '; }
 # a snapshot order is a guarded write (vsnap/take.vN@sN) that needs only a bound volume: seed 30 + one to delete
-for n in A B C; do mkdir -p $T/$n/server/volumes; i=0; while [ $i -lt 30 ]; do echo n1 > $T/$n/server/volumes/v$i; i=$((i+1)); done; echo n1 > $T/$n/server/volumes/dx; done
+for n in A; do mkdir -p $T/$n/server/volumes; i=0; while [ $i -lt 30 ]; do echo n1 > $T/$n/server/volumes/v$i; i=$((i+1)); done; echo n1 > $T/$n/server/volumes/dx; done
 # post P I OUTFILE: the write; the HTTP code goes to OUTFILE
 post() { curl -s -m 4 -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $COLONY_TOKEN" "$(U $1)/v1/volumes/v$2/snapshot?name=s$2" > $3 2>/dev/null; }
 start A $PA $(U $PB) $(U $PC); start B $PB $(U $PA) $(U $PC); start C $PC $(U $PA) $(U $PB)

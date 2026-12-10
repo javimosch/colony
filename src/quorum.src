@@ -138,6 +138,9 @@ func q_set_standby(term, why) {
 	if term > ha_epoch() {
 		q_persist("epoch", str(term))
 	}
+	if ha_role() == "primary" {
+		q_persist("was_primary", "1")
+	}
 	if ha_role() != "standby" {
 		write_file(sdir()+"/role", "standby")
 		emit_event(sdir(), "Warning", "SteppedDown", "server", "now a standby at term "+str(ha_epoch())+" ("+why+")")
@@ -148,10 +151,10 @@ func q_set_standby(term, why) {
 func q_lead_round() {
 	t := ha_epoch()
 	start := now_ms()
-	lp := ""
+	lp := "&cid=" + mb_cid()
 	if sl_on() {
 		ll := sl_last()
-		lp = "&prev=" + str(ll) + "&prevt=" + str(sl_get(ll).t) + "&commit=" + str(read_int(sdir()+"/log_commit"))
+		lp = lp + "&prev=" + str(ll) + "&prevt=" + str(sl_get(ll).t) + "&commit=" + str(read_int(sdir()+"/log_commit"))
 	}
 	bodies := q_post("beat", "/v1/beat?term="+str(t)+"&leader="+url_encode(q_self())+lp)
 	acks := 1
@@ -176,6 +179,10 @@ func q_lead_round() {
 	// not delay its renewal
 	if acks >= q_need() {
 		write_file(sdir()+"/lease_at", str(start))
+		// the primary's own copy is the freshest there is: stamp it, or after a
+		// restart of the whole group any standby's older copy would outrank it
+		write_file(sdir()+"/snap_term", str(t))
+		write_file(sdir()+"/snap_stamp", str(start))
 	}
 	// a follower that missed entries (it was down, or a write was not sent to
 	// it) is caught up here, not only on the next write
@@ -196,6 +203,11 @@ func q_js(b, path) (r) {
 
 // a heartbeat from a primary: follow it if its term is not older than ours
 func q_beat(req) (r) {
+	why := mb_accept(query(req, "cid"))
+	if why != "" {
+		// term 0: a server that refuses us must not make us step down
+		return response("409 Conflict", "application/json", "{\"ok\":false,\"term\":0,\"error\":"+json_quote(why)+"}")
+	}
 	t := parse_int(query(req, "term"))
 	mine := ha_epoch()
 	if t < mine || ha_role() == "primary" && t == mine {
@@ -251,6 +263,15 @@ func q_vote2(req) (r) {
 	ss := parse_int(query(req, "ss"))
 	mine := ha_epoch()
 	no := "{\"granted\":false,\"term\":" + str(mine) + "}"
+	// not for another cluster (and before adopting its term); nor across the
+	// --sync-writes setting, which must be the same on the leader and its voters
+	sy := "0"
+	if sl_on() {
+		sy = "1"
+	}
+	if !mb_may_vote(query(req, "cid"), query(req, "forming") == "1") || query(req, "sync") != sy {
+		return ok_json(no)
+	}
 	if t <= mine || t <= parse_int(split(trim(read_file(sdir()+"/voted"))+" ", " ")[0]) {
 		return ok_json(no)
 	}
@@ -272,7 +293,7 @@ func q_vote2(req) (r) {
 		mt = mine
 		ms = now_ms()
 	}
-	if sl_on() {
+	if sl_on() && (sl_last() > 0 || parse_int(query(req, "li")) > 0) {
 		// with a log, freshness is (term of the last entry, last index): an
 		// elected leader then holds every committed entry
 		lt := parse_int(query(req, "lt"))
@@ -292,12 +313,23 @@ func q_vote2(req) (r) {
 
 // the election: persist the new term and our own vote first, then ask
 func q_elect() {
+	if !mb_may_campaign() {
+		return
+	}
+	sy := "0"
+	if sl_on() {
+		sy = "1"
+	}
+	fm := "0"
+	if mb_forming() {
+		fm = "1"
+	}
 	q_lock()
 	t := ha_epoch() + 1
 	q_persist("epoch", str(t))
 	q_persist("voted", str(t)+" "+q_self())
 	q_unlock()
-	bodies := q_post("vote", "/v1/vote?term="+str(t)+"&cand="+url_encode(q_self())+"&st="+str(read_int(sdir()+"/snap_term"))+"&ss="+str(read_int(sdir()+"/snap_stamp"))+"&lt="+str(sl_last_term())+"&li="+str(sl_last()))
+	bodies := q_post("vote", "/v1/vote?term="+str(t)+"&cand="+url_encode(q_self())+"&st="+str(read_int(sdir()+"/snap_term"))+"&ss="+str(read_int(sdir()+"/snap_stamp"))+"&cid="+mb_cid()+"&forming="+fm+"&sync="+sy+"&lt="+str(sl_last_term())+"&li="+str(sl_last()))
 	votes := 1
 	for _, b := range bodies {
 		if json_valid(b) && contains(b, "\"granted\":true") {

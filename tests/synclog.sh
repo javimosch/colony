@@ -20,7 +20,7 @@ export COLONY_TOKEN=s-$$; unset COLONY_SERVER
 PA=$("$(dirname "$0")/freeport"); PB=$((PA+1)); PC=$((PA+2)); PF=$((PA+6))
 U() { echo http://127.0.0.1:$1; }
 FL="--lease-ms 1200 --election-ms 1500-2500 --sync-writes"
-start() { n=$1; p=$2; shift 2; ps=$(echo "$@" | tr ' ' ','); COLONY_HOME=$T/$n $C serve --port $p --advertise $(U $p) --peers $ps $FL 2>$T/$n.err & eval "PID_$n=$!"; PIDS="$PIDS $!"; }
+start() { n=$1; p=$2; shift 2; ps=$(echo "$@" | tr ' ' ','); COLONY_HOME=$T/$n $C serve --port $p --advertise $(U $p) --peers $ps $FL $([ $n = A ] && echo --bootstrap) 2>$T/$n.err & eval "PID_$n=$!"; PIDS="$PIDS $!"; }
 ha() { curl -s -m 1 -H "Authorization: Bearer $COLONY_TOKEN" $(U $1)/v1/ha; }
 f() { ha $1 | python3 -c "import json,sys; d=json.load(sys.stdin); print($2)" 2>/dev/null; }
 role() { f $1 'd["role"]'; }
