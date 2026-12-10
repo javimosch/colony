@@ -91,6 +91,10 @@ pre-vote).
   (`the body must be a Secret object as JSON`).
 - `kubectl cp` into a pod needs `--no-preserve=true` when your user ID is not
   1000.
+- Test failures also seen on v1.11.0, not investigated: `tests/clusterip.sh`
+  often fails (the cluster IP check), `tests/kubelogs.sh` fails now and then on
+  timing, and `tests/initc-vm.sh` fails its restart check in the test container.
+  CI can be red because of the first two.
 
 ### WordPress bench
 
