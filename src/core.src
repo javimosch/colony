@@ -607,7 +607,18 @@ func read_int(path) (r) {
 	return parse_int(trim(read_file(path)))
 }
 
+// the last run's status says the kernel killed it for memory (cell > 1.1.0):
+// keep that as the OOM marker, the status file goes with the next start
+func note_oom(inst) {
+	st := read_file(runf(inst, "status"))
+	v, _ := json_get(st, ".oom")
+	if v == "true" && last_exit(inst) != 0 {
+		write_file(runf(inst, "oom"), "OOMKilled: the kernel killed it at its mem limit")
+	}
+}
+
 func start(p, inst) (r) {
+	note_oom(inst)
 	write_file(runf(inst, "t0"), str(now_ms()))
 	remove(runf(inst, "status"))
 	remove(runf(inst, "started"))
@@ -2884,6 +2895,7 @@ func tree_rss(t) (r) {
 func inst_reason(inst) (r) {
 	r = trim(read_file(runf(inst, "reason")))
 	if r == "" {
+		note_oom(inst)
 		r = trim(read_file(runf(inst, "oom")))
 	}
 }
