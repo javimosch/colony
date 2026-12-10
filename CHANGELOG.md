@@ -1,6 +1,9 @@
 # Changelog
 
-## Unreleased
+## v1.12.0 (2026-12-10) — majority election and `--sync-writes` (experimental)
+
+**Behaviour changes if you use `--follow`:** a server that holds state and was
+never a standby now refuses to follow (add `--discard-state`).
 
 ### Majority election and `--sync-writes`: experimental
 
@@ -61,6 +64,9 @@ What it does NOT guarantee:
   defaults (2 s lease, 3-5 s election) they are less sensitive, but a machine so
   loaded that a heartbeat takes more than a second can cause needless elections.
 
+Cost: a new group takes 3 to 5 s to serve its first request (about 1.4 s in an
+earlier build of this work).
+
 Found by the tests while building it (each is fixed, each has a test):
 a standby's state pull had no timeout, so a frozen leader stopped the standby's
 election (`http_request` has none; every peer and node call is now bounded); a
@@ -70,6 +76,30 @@ nobody stored (acks now count only if the follower reports it holds the entry);
 election delays that collided round after round (now drawn at random once per
 silence); and a write waited for the slowest follower (it now commits on the
 first majority, so a frozen follower costs nothing).
+
+Also found and fixed before release: a server joining a group deleted its own
+state; a new primary could seed the log several times and erase acknowledged
+writes; a lagging follower could be sent a half-applied snapshot; an
+interrupted snapshot install kept partial state; several decisions were taken
+before the lock that protects them (also compare-and-set on a single server);
+and elections that could not be won made a healthy primary step down (now a
+pre-vote).
+
+### WordPress bench
+
+The stock Bitnami `wordpress` chart (WordPress + MariaDB, each in a spore VM),
+installed with `helm` on a Linux container with 8 cores, 9 GB and KVM; time for
+both pods to be ready, 3 runs per build, alternated:
+
+| build | run 1 | run 2 | run 3 |
+|---|---|---|---|
+| v1.12.0 | 100 s | 75 s | 59 s |
+| the same without the join, election and locking fixes | 66 s | 82 s | 68 s |
+
+The ranges overlap: no slowdown was found. This measures colony's own chart
+start-up, not colony against k3s. On a heavily loaded machine with a nearly
+full disk the same chart did not become ready within 400 s: MariaDB failed its
+liveness probe and restarted.
 
 
 - HA by majority election (`colony serve --peers ... --advertise ...`, step 1

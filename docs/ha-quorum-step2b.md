@@ -1,5 +1,8 @@
 # HA step 2b: scope
 
+Status (v1.12.0): item 0 is done and released with steps 1 and 2a, marked
+experimental. The rest of 2b has not been started.
+
 Goal: with `--sync-writes`, no acknowledged control-plane write is lost on
 failover while a majority survives (today only volume placement has this).
 

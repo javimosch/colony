@@ -387,7 +387,7 @@ colony promote http://ctl2:7470 # take over by hand
 ### Majority election (three servers) — experimental
 
 Experimental: tested with local servers and injected faults only. What it does
-and does not guarantee is listed in the CHANGELOG (Unreleased); in short: one
+and does not guarantee is listed in the CHANGELOG (v1.12.0); in short: one
 primary per term, no stale primary serving, and with `--sync-writes` durable
 volume placement; everything else is still async (the last ~500 ms may be lost)
 and this is not etcd-level HA.

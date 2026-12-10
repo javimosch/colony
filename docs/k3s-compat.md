@@ -9,12 +9,12 @@ Kubernetes feature small and medium setups use that colony covers.
 **At v1.3.0: 0%.** colony could not read Kubernetes YAML or Helm charts,
 kubectl could not talk to it, and it had no Kubernetes API.
 
-**Now: partial and one-way.** `colony convert` reads Kubernetes YAML,
-including the output of `helm template`, and writes colony pods with a note
-for everything it drops. kubectl still cannot talk to colony, and there is
-still no Kubernetes API. Converted pods usually need small changes:
-- **Ports:** apps must listen on `$PORT`, or run as spore VMs with `--kernel`.
-- **Sidecars:** each sidecar becomes its own pod.
+**Now (v1.12.0): partial.** `colony apply -f` takes Kubernetes YAML and
+`helm template` output, `colony convert` shows the mapping and what is dropped,
+and a subset of the Kubernetes API serves kubectl and `helm` (install, upgrade,
+rollback, uninstall). With a VM kernel on the server, image containers run
+inside their own image, and the Bitnami redis, postgresql and wordpress charts
+run. There are no CRDs or operators.
 
 ## Feature coverage: about 35% at v1.3.0, 50% at v1.4.0, 55% at v1.5.0, about 57% at v1.6.0, about 59% at v1.7.0, about 65% at v1.8.0, about 89% now
 
@@ -70,7 +70,7 @@ networking, OCI images or sidecars does not run unchanged.
 Closing them would put feature coverage at roughly 55–60%. Full parity is not
 a goal: colony is not Kubernetes.
 
-## Progress
+## Progress up to v1.5.0
 
 | Gap | Status |
 |---|---|
@@ -79,21 +79,27 @@ a goal: colony is not Kubernetes.
 | 2. `colony convert` | done: workloads, Services, ConfigMaps, Secrets, with notes; YAML subset reader in MFL |
 | 1. OCI images | done: `oci` on spore pods (pull with token auth, digest checks, layer flattening in a jail, cache), `colony pull`, `convert --kernel` |
 
-## Remaining gaps at v1.5.0
+## Remaining gaps at v1.12.0
 
 Roughly by impact:
+- **High availability (experimental):** three servers can elect a primary by
+  majority, but only volume placement is majority-acknowledged (with
+  `--sync-writes`). Pods, secrets, tokens and the rest are copied
+  asynchronously, the group cannot be changed while running, and it has been
+  tested only with all servers on one machine. k3s with embedded etcd covers
+  all of this.
 - **Networking:** cluster and pod IPs are node-local loopback, not a routed
-  pod network (spore guests and `net: none` pods cannot use them); no TLS at
-  the ingress; no network policies. (Cluster IPs, pod IPs and Ingress are
-  done after v1.8.0.)
-- **Image pods:** one process per pod (no sidecars); private registry logins
-  were tested against a local registry only.
-- **Kubernetes API:** none, so no kubectl, CRDs or operators. This is a
-  deliberate non-goal.
-- **High availability:** one control-plane server; no namespaces and no RBAC.
-- **Workload details:** per-replica DNS names and partitioned rollouts for
-  stateful pods; tolerations for daemons. (StatefulSet and DaemonSet modes
-  are done in v1.8.0; CPU requests and a startup probe in v1.7.0; a cpu
-  cap needs the cgroup cpu controller delegated on the node.)
+  pod network; no network policies.
+- **Kubernetes API:** a subset; no CRDs or operators.
+- **Access control:** namespace-scoped tokens with fixed roles; RBAC objects
+  are stored, not enforced.
+- **Workload details:** per-replica DNS names, partitioned rollouts, DaemonSet
+  update strategy.
+- **Scale:** built for one to a few machines.
 
-Private registries and up to four volumes per image pod are done in v1.6.0.
+## WordPress bench
+
+The Bitnami `wordpress` chart (+ MariaDB) installed with `helm`, both pods
+ready after 59 to 100 s (3 runs) on a Linux container with 8 cores, 9 GB and
+KVM. It is a check that a stock chart starts in reasonable time, **not** a
+comparison with k3s: k3s was not measured.
