@@ -37,7 +37,9 @@ XP=$(cat $T/n1/run/ex-0.pid); [ -z "$(pgrep -f "cell exec $XP ")" ] && ok "no ce
 o=$(TTY=91x37 timeout 10 $X $U $COLONY_TOKEN - sh -c 'sleep 1; stty size; tty; exit 5')
 [ "$(printf %s "$o" | j 'd["out"].split()[:2]')" = "['37', '91']" ] && printf %s "$o" | j 'd["out"]' | grep -q '^/dev/pts/' && [ "$(printf %s "$o" | j 'd["status"]["details"]["causes"][0]["message"]')" = 5 ] && ok "a TTY: 37x91 after a resize, /dev/pts, exit code 5" || ko "tty: $o"
 o=$(TTY=80x24 timeout 10 $X $U $COLONY_TOKEN 'echo typed\nexit\n' sh)
-printf %s "$o" | j 'd["out"]' | grep -q '^typed' && ok "a TTY with stdin: an interactive shell runs what is typed" || ko "tty stdin: $o"
+# the output line "typed", after a prompt when the input got to the pty before
+# the shell printed it (the echo "echo typed" alone does not match)
+printf %s "$o" | j 'd["out"]' | grep -Eq '^([#$] )?typed[[:space:]]*$' && ok "a TTY with stdin: an interactive shell runs what is typed" || ko "tty stdin: $o"
 # kubectl going away mid-command (Ctrl-C): the command is killed in the pod
 timeout 1.5 $X $U $COLONY_TOKEN - sleep 41.5 >/dev/null 2>&1
 waitfor '[ -z "$(pgrep -f "^sleep 41.5$")" ]' && ok "a client that disconnects: its command is killed" || ko "still running: $(pgrep -af "^sleep 41.5$")"
