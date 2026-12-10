@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.12.1 (2026-12-10) — one cluster IP per service
+
+- Fixed: when two nodes' heartbeats arrived together, one service could be
+  given two different cluster IPs, so nodes disagreed on its address
+  (`tests/clusterip.sh` failed about half the time; 40 of 40 passes after the
+  fix). The bug is in v1.12.0 and v1.11.0 too.
+
 ## v1.12.0 (2026-12-10) — majority election and `--sync-writes` (experimental)
 
 **Behaviour changes if you use `--follow`:** a server that holds state and was
