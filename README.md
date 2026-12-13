@@ -7,7 +7,7 @@ whose pods are [cell](https://github.com/javimosch/cell) jails (≈4 ms each)
 instead of containerd containers. A colony of cells. [spore](https://github.com/javimosch/spore)
 KVM guests are a second runtime class, still a spike (M19).
 
-**Status: v1.9.0 (M0–M21, cluster IPs and Ingress, cron schedules, taints and affinity, volume move, namespaces with quotas and scoped tokens, HA standbys, `apply -f` Kubernetes YAML, enforced limits, stateful and daemon pods, OCI images with storage and private registries, startup probes, cpu requests, `colony convert`; examples: esetres, bkn, grange, vigie, poche, portier + machin-idp, machin-vault).** Not
+**Status: v1.12.2 (M0–M21, cluster IPs and Ingress, cron schedules, taints and affinity, volume move, namespaces with quotas and scoped tokens, HA standbys, experimental majority election, `apply -f` Kubernetes YAML, the Kubernetes API for kubectl and helm, enforced limits, stateful and daemon pods, OCI images with storage and private registries, startup probes, cpu requests, `colony convert`; examples: esetres, bkn, grange, vigie, poche, portier + machin-idp, machin-vault).** Not
 Kubernetes-compatible, no security review: 1.0 freezes the CLI, the pod spec and the HTTP API, it is not a security claim. Site: [javimosch.github.io/colony](https://javimosch.github.io/colony/). See [VISION](VISION.md),
 [NORTH-STAR](NORTH-STAR.md), [ROADMAP](ROADMAP.md).
 
@@ -36,12 +36,12 @@ Linux x86-64. colony runs every pod with [cell](https://github.com/javimosch/cel
 which must be on `PATH` on every node.
 
 ```sh
-curl -fsSL -o colony https://github.com/javimosch/colony/releases/download/v0.1.0/colony-linux-amd64
+curl -fsSL -o colony https://github.com/javimosch/colony/releases/latest/download/colony-linux-amd64
 chmod +x colony && sudo mv colony /usr/local/bin/
 # cell: see https://github.com/javimosch/cell/releases (v1.2.0 or later)
 ```
 
-The release binary is static (6.2 MB, most of it the OpenSSL that machin links
+The release binary is static (7.6 MB, most of it the OpenSSL that machin links
 in). `./build.sh` makes a 120 KB dynamic build.
 
 ## VM pods with spore (M19 spike, services since v1.1)
